@@ -1,4 +1,4 @@
-"""Routeur FastAPI V3 : déclenchement et suivi de l'Agent Autonome Kora."""
+"""Routeur FastAPI V3 : déclenchement et suivi temps réel de l'Agent Autonome Kora."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.agent.contracts import AgentRunRequest
 from app.agent.supervisor import (
+    get_agent_global_status,
     get_agent_run_detail,
     list_agent_runs,
     run_autonomous_agent_cycle,
@@ -15,8 +16,19 @@ from app.routers.deps import AUTH_COOKIE_NAME, AppRuntime
 
 
 def build_agent_router(runtime: AppRuntime) -> APIRouter:
-    """Construit les routes `/api/v1/workspace/{slug}/agent/*` cloisonnées par marque."""
+    """Construit les routes de suivi et pilotage `/api/v1/agent/*` et `/workspace/{slug}/agent/*`."""
     router = APIRouter(tags=["Agent Autonome V3"])
+
+    @router.get("/api/v1/agent/status")
+    async def agent_live_status(limit: int = Query(default=5, ge=1, le=20)):
+        status_data = get_agent_global_status(runtime.active_db_url, limit=limit)
+        return {
+            **status_data,
+            "autonomous_scheduler_enabled": bool(
+                runtime.settings.enable_scheduler and runtime.settings.enable_autonomous_agent
+            ),
+            "interval_minutes": runtime.settings.autonomous_agent_interval_minutes,
+        }
 
     @router.post("/api/v1/workspace/{slug}/agent/run")
     async def trigger_agent_run(

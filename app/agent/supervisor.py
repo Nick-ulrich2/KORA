@@ -14,7 +14,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.agent.contracts import (
     AgentRunRequest,
@@ -180,8 +180,16 @@ def run_autonomous_agent_cycle(
     strategy_generator_override=None,
     vision_audit_fn: VisionAuditFn | None = None,
     exports_root: Path | None = None,
+    progress_cb: Callable[[str], None] | None = None,
 ) -> AgentRunResult:
     """Exécute un cycle complet de l'Agent Autonome Kora V3 pour une plateforme isolée."""
+    def _emit(msg: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(msg)
+            except Exception:
+                pass
+
     clean_slug = tenant_slug.strip().lower()
     active_req = req or AgentRunRequest()
     active_settings = settings or get_settings()
@@ -191,6 +199,7 @@ def run_autonomous_agent_cycle(
     )
     started_at = _utc_now_iso()
     steps: list[AgentStepRecord] = []
+    _emit(f"[1/4] Verrou d'idempotence vérifié ({clean_slug} · clé={idem_key})")
 
     # 1. Trigger & Idempotency Lock (+ reprise checkpoint si échec SMTP précédent).
     resumed = False
@@ -268,6 +277,7 @@ def run_autonomous_agent_cycle(
         else:
             # 2. Fan-Out Collecte en parallèle (Data/Churn + Veille Sportive).
             _update_run(db_target, run_id, current_stage="collect")
+            _emit("[2/4] Collecte parallèle en cours (Agent Churn ML + Agent Veille Sportive)...")
             t0 = time.perf_counter()
             with ThreadPoolExecutor(max_workers=2) as pool:
                 churn_future = pool.submit(
@@ -331,6 +341,7 @@ def run_autonomous_agent_cycle(
                 palette_override = _RETRY_PALETTE_ROTATION[idx % len(_RETRY_PALETTE_ROTATION)] if idx > 0 else None
 
                 _update_run(db_target, run_id, current_stage="create", attempt_count=attempt_count)
+                _emit(f"[3/4] Création du pack 4 pièces (tentative {attempt_count}/{max_attempts})...")
                 tc0 = time.perf_counter()
                 pack = run_creative_pack_agent(
                     db_target=db_target,
@@ -364,6 +375,7 @@ def run_autonomous_agent_cycle(
                 )
 
                 _update_run(db_target, run_id, current_stage="qa")
+                _emit(f"[3/4] Audit qualité Critic QA Gate + Vision (tentative {attempt_count}/{max_attempts})...")
                 tq0 = time.perf_counter()
                 qa_verdict = run_critic_qa_agent(
                     pack=pack,
@@ -454,6 +466,11 @@ def run_autonomous_agent_cycle(
             )
 
         # 4. Livraison e-mail au marketeur (`Human-in-the-Loop`).
+        _emit(
+            "[4/4] Finalisation en mode dry-run (sans envoi e-mail)..."
+            if active_req.dry_run
+            else "[4/4] Envoi du pack complet 4 pièces par e-mail au marketeur..."
+        )
         td0 = time.perf_counter()
         email_result = run_delivery_agent(
             db_target=db_target,
@@ -524,6 +541,44 @@ def run_autonomous_agent_cycle(
             steps=steps,
             started_at_utc=started_at,
         )
+
+
+def get_agent_global_status(db_target: str | Path, limit: int = 5) -> dict[str, Any]:
+    """Retourne l'état opérationnel global de l'Agent V3 (runs actifs + derniers runs)."""
+    with get_connection(db_target) as conn:
+        total_row = conn.execute("SELECT COUNT(*) AS cnt FROM agent_runs").fetchone()
+        active_rows = conn.execute(
+            """
+            SELECT r.run_id, t.slug AS tenant_slug, r.status, r.current_stage,
+                   r.attempt_count, r.started_at_utc
+            FROM agent_runs r
+            JOIN tenants t ON t.id = r.tenant_id
+            WHERE r.status = 'running'
+            ORDER BY r.started_at_utc DESC
+            """
+        ).fetchall()
+        recent_rows = conn.execute(
+            """
+            SELECT r.run_id, t.slug AS tenant_slug, r.trigger_source, r.status,
+                   r.current_stage, r.qa_score, r.qa_passed, r.campaign_id,
+                   r.started_at_utc, r.completed_at_utc
+            FROM agent_runs r
+            JOIN tenants t ON t.id = r.tenant_id
+            ORDER BY r.started_at_utc DESC
+            LIMIT ?
+            """,
+            (max(1, min(20, limit)),),
+        ).fetchall()
+
+    return {
+        "total_runs": int(total_row["cnt"]) if total_row else 0,
+        "active_count": len(active_rows),
+        "active_runs": [dict(r) for r in active_rows],
+        "recent_runs": [
+            {**dict(r), "qa_passed": bool(r["qa_passed"])}
+            for r in recent_rows
+        ],
+    }
 
 
 def list_agent_runs(db_target: str | Path, tenant_slug: str, limit: int = 20) -> dict[str, Any]:

@@ -1,17 +1,17 @@
-"""Moteur d'affiches publicitaires niveau agence (Gemini Image + HTML/CSS + Playwright).
+"""Moteur d'affiches publicitaires niveau agence (HTML/CSS + Playwright + Anton Sports Display).
 
-Ce module remplace le dessin Pillow basique pour offrir un rendu type Betclic /
-Winamax / DAZN 100 % **marque blanche** :
-1. **Charte graphique 100 % paramétrée par partenaire** (`primary_color`, `secondary_color`,
-   `accent_color`, `logo_path`, `name`/`domain`) — zéro couleur Kora codée en dur.
-2. **Fonds atmosphériques sur-mesure via Gemini Native Image** (`gemini-3.1-flash-image` /
-   `gemini-3.1-flash-lite-image` / `gemini-2.5-flash-image`) : stades propres, lumineux,
-   sans texte ni personnages gênants au centre. Repli propre vers photo Unsplash floutée
-   ou dégradé studio CSS teinté aux couleurs de la plateforme.
-3. **4 mises en page agence** (`agency_gameweek_slate`, `agency_banner_crest`,
-   `agency_broadcast_wide`, `agency_clash_square`) avec halos lumineux sous les blasons,
-   symétrie stricte, glassmorphism (`backdrop-filter: blur`) et bloc CTA haute visibilité
-   mentionnant explicitement le nom de la plateforme partenaire.
+Conçu d'après les retours précis utilisateur :
+1. **Zéro fond flou / pâle** : photo sportive nette, contrastée et vibrante (`brightness(0.86) contrast(1.15) saturate(1.24)`),
+   avec uniquement des dégradés ciblés aux zones de texte (le stade respire vraiment).
+2. **Typographie sportive expressive** : police condensée athlétique **`Anton`** embarquée en base64
+   depuis `assets/fonts/Anton-Regular.ttf` (repli `Impact`, `Bahnschrift Condensed`, `Agency FB`).
+3. **Marque blanche propre sans pilule noire** : wordmark typographique flottant avec barre d'accent
+   inclinée aux couleurs de la plateforme partenaire (ou son vrai logo PNG s'il est configuré).
+4. **Logo de compétition plein format + horaire broadcast ultra-lisible** (fini le petit rond
+   blanc dans une pilule rouge et fini la date rose pâle illisible).
+5. **CTA ouvert intégré directement au flyer** (sans boîte noire de modale qui casse l'affiche),
+   très visible et mentionnant explicitement le nom de la plateforme partenaire.
+6. **Fonds IA Gemini Image optionnels** avec cooldown 1h automatique sur erreur 429 Free Tier.
 """
 
 from __future__ import annotations
@@ -46,10 +46,10 @@ AgencyLayout = Literal[
 ]
 
 AGENCY_LAYOUT_DIMENSIONS: dict[AgencyLayout, tuple[int, int]] = {
-    "agency_gameweek_slate": (1080, 1350),  # Portrait 4:5 multi-matchs
-    "agency_banner_crest": (1080, 1350),    # Portrait 4:5 affiche phare
-    "agency_broadcast_wide": (1280, 720),   # Paysage 16:9 TV broadcast
-    "agency_clash_square": (1080, 1080),    # Carré 1:1 réseaux sociaux
+    "agency_gameweek_slate": (1080, 1350),
+    "agency_banner_crest": (1080, 1350),
+    "agency_broadcast_wide": (1280, 720),
+    "agency_clash_square": (1080, 1080),
 }
 
 _LEGACY_TO_AGENCY_LAYOUT: dict[str, AgencyLayout] = {
@@ -83,24 +83,25 @@ _IMAGE_MODELS: tuple[str, ...] = (
 )
 
 DEFAULT_AI_BACKDROP_CACHE_DIR = PROJECT_ROOT / "data" / "cache" / "ai_backdrops"
+_FONTS_DIR = PROJECT_ROOT / "assets" / "fonts"
 _RECENT_AI_FILE = "_recent_ai_ids.json"
 _QUOTA_COOLDOWN_FILE = "_quota_cooldown.json"
-_QUOTA_COOLDOWN_SECONDS = 3600.0  # 1 heure si le forfait Gemini Image renvoie 429.
+_QUOTA_COOLDOWN_SECONDS = 3600.0
 _MAX_CACHED_AI_BACKDROPS = 60
 
 _SPORT_SCENE_DESCRIPTIONS: dict[str, str] = {
-    "football": "dramatic European football stadium at night seen from wide elevated angle, glowing manicured emerald pitch far below, sweeping atmospheric stadium floodlights and subtle volumetric haze",
-    "american_football": "epic American football stadium under night floodlights, wide symmetrical angle, dramatic light beams cutting through subtle mist over distant turf",
-    "basketball": "modern indoor basketball arena at night, sleek dark hardwood reflections, dramatic overhead spotlights and subtle volumetric smoke",
-    "combat": "dramatic championship boxing and MMA arena, dark empty ring far back illuminated from above by crisp cinematic beams and light haze",
-    "hockey": "sleek ice hockey arena under bright overhead spot beams, glistening dark blue ice reflections and dramatic mist",
-    "rugby": "grand rugby stadium under night lights, wide elevated perspective, dramatic glowing turf and atmospheric stadium mist",
-    "handball": "modern indoor championship handball arena, sleek court reflections and dramatic overhead spotlight beams",
-    "cricket": "grand floodlit cricket stadium at twilight, lush manicured circular outfield seen from a wide high angle with dramatic sky glow",
-    "tennis": "premium championship tennis court under dramatic night floodlights, crisp dark atmosphere with subtle lens haze",
-    "baseball": "iconic floodlit baseball stadium at dusk, wide angle atmospheric field lights and deep dramatic sky",
-    "casino": "ultra-luxury dark editorial studio with subtle blurred bokeh golden lights and abstract geometric reflections, sleek modern aesthetic",
-    "vip": "prestigious dark championship arena bathed in dramatic warm gold and spotlight beams, clean atmospheric bokeh",
+    "football": "dramatic European football stadium at night seen from wide elevated angle, vibrant emerald pitch, sweeping floodlights",
+    "american_football": "epic American football stadium under night floodlights, dramatic light beams cutting through subtle mist",
+    "basketball": "modern indoor basketball arena at night, glossy hardwood reflections, dramatic overhead spotlights",
+    "combat": "dramatic championship boxing arena, crisp overhead spotlight beams cutting through light haze",
+    "hockey": "sleek ice hockey arena under bright overhead spot beams, glistening ice reflections",
+    "rugby": "grand rugby stadium under night lights, vibrant glowing turf and atmospheric stadium mist",
+    "handball": "modern indoor championship handball arena, sleek court reflections and dramatic lighting",
+    "cricket": "grand floodlit cricket stadium at twilight, lush manicured circular outfield seen from a wide high angle",
+    "tennis": "premium championship tennis court under dramatic night floodlights",
+    "baseball": "iconic floodlit baseball stadium at dusk, wide atmospheric field lights",
+    "casino": "ultra-luxury dark editorial studio with vivid golden bokeh lights and crisp reflections",
+    "vip": "prestigious championship arena bathed in warm gold and dramatic spotlight beams",
 }
 
 _FR_MONTHS = {
@@ -113,6 +114,23 @@ _EN_MONTHS = {
 }
 
 _LAST_AGENCY_LAYOUT: str | None = None
+_FONT_FACE_CACHE: str | None = None
+
+
+def _build_embedded_font_css() -> str:
+    """Charge la police sportive `Anton` en base64 si présente dans `assets/fonts/`."""
+    global _FONT_FACE_CACHE
+    if _FONT_FACE_CACHE is not None:
+        return _FONT_FACE_CACHE
+    rules: list[str] = []
+    anton = _FONTS_DIR / "Anton-Regular.ttf"
+    if anton.exists():
+        b64 = base64.b64encode(anton.read_bytes()).decode("ascii")
+        rules.append(
+            f"@font-face {{ font-family: 'KoraDisplay'; src: url('data:font/ttf;base64,{b64}') format('truetype'); font-weight: 400 900; font-style: normal; }}"
+        )
+    _FONT_FACE_CACHE = "\n".join(rules)
+    return _FONT_FACE_CACHE
 
 
 def resolve_agency_layout(
@@ -188,7 +206,6 @@ def _build_brand_tokens(brand_meta: dict[str, Any]) -> dict[str, str]:
 
     raw_secondary = _normalize_hex(brand_meta.get("secondary_color"), "#0B0F19")
     secondary_rgb = _hex_to_rgb(raw_secondary)
-    # Surface de fond sombre dérivée subtilement du primary si secondary est trop clair ou neutre pur.
     if _luminance(secondary_rgb) > 0.25:
         bg_base_rgb = _darken(primary_rgb, 0.14)
     else:
@@ -200,17 +217,15 @@ def _build_brand_tokens(brand_meta: dict[str, Any]) -> dict[str, str]:
 
     raw_accent = brand_meta.get("accent_color")
     if raw_accent and re.fullmatch(r"#?[0-9a-fA-F]{6}", str(raw_accent).strip()):
-        accent_hex = _normalize_hex(str(raw_accent), "#F59E0B")
+        accent_hex = _normalize_hex(str(raw_accent), "#F5C451")
         accent_rgb = _hex_to_rgb(accent_hex)
     else:
-        # Contraste naturel harmonieux avec la couleur primaire de la plateforme.
-        accent_rgb = _lighten(primary_rgb, 0.35) if _luminance(primary_rgb) < 0.12 else (245, 196, 81)
+        accent_rgb = (245, 204, 72)
         accent_hex = _rgb_to_hex(accent_rgb)
 
-    primary_dark_hex = _rgb_to_hex(_darken(primary_rgb, 0.72))
+    primary_dark_hex = _rgb_to_hex(_darken(primary_rgb, 0.70))
     primary_bright_hex = _rgb_to_hex(_lighten(primary_rgb, 0.18))
     on_primary = "#0B1120" if _luminance(primary_rgb) > 0.45 else "#FFFFFF"
-    on_accent = "#0B1120" if _luminance(accent_rgb) > 0.40 else "#FFFFFF"
 
     return {
         "primary": primary_hex,
@@ -220,16 +235,15 @@ def _build_brand_tokens(brand_meta: dict[str, Any]) -> dict[str, str]:
         "on_primary": on_primary,
         "accent": accent_hex,
         "accent_rgb": f"{accent_rgb[0]}, {accent_rgb[1]}, {accent_rgb[2]}",
-        "on_accent": on_accent,
         "bg_base": _rgb_to_hex(bg_base_rgb),
-        "bg_deep": _rgb_to_hex(_darken(bg_base_rgb, 0.55)),
+        "bg_deep": _rgb_to_hex(_darken(bg_base_rgb, 0.45)),
     }
 
 
 def _pil_to_data_uri(img: Image.Image, fmt: str = "PNG") -> str:
     buf = io.BytesIO()
     if fmt.upper() == "JPEG":
-        img.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
+        img.convert("RGB").save(buf, format="JPEG", quality=90, optimize=True)
         mime = "image/jpeg"
     else:
         img.convert("RGBA").save(buf, format="PNG", optimize=True)
@@ -293,7 +307,7 @@ def generate_ai_sport_backdrop(
     settings: Settings,
     cache_dir: Path | None = None,
 ) -> Path | None:
-    """Génère un fond atmosphérique premium sans texte ni personnages gênants via Gemini Image."""
+    """Génère un fond atmosphérique net via Gemini Image (cooldown rapide 1h si 429)."""
     resolved_cache = cache_dir or DEFAULT_AI_BACKDROP_CACHE_DIR
     api_key = (settings.gemini_api_key or "").strip()
 
@@ -319,8 +333,6 @@ def generate_ai_sport_backdrop(
     if not api_key:
         return _pick_cached()
 
-    # Cooldown rapide : si l'API image a renvoyé 429 récemment, bascule instantanément
-    # sur le fond Unsplash atmosphérique flouté / mesh CSS (zéro attente inutile).
     cooldown_path = resolved_cache / _QUOTA_COOLDOWN_FILE
     if cooldown_path.exists():
         try:
@@ -332,12 +344,9 @@ def generate_ai_sport_backdrop(
 
     scene = _SPORT_SCENE_DESCRIPTIONS.get(theme_name, _SPORT_SCENE_DESCRIPTIONS["football"])
     prompt = (
-        f"Ultra-clean sports broadcast background photography for a premium betting campaign poster. "
-        f"Scene: {scene}. Subtle moody lighting accents tinted with {primary_hex} and deep obsidian shadows. "
-        f"COMPOSITION RULE: Leave clean, uncluttered dark atmospheric space across the center so team logos and "
-        f"white typography remain razor-sharp and legible. Wide cinematic depth of field, soft bokeh. "
-        f"STRICT NEGATIVE RULES: ABSOLUTELY NO text, NO letters, NO numbers, NO watermarks, NO logos, NO close-up people, "
-        f"NO faces, NO hands, NO players in foreground, NO cartoon look, NO clutter."
+        f"Ultra-sharp vibrant sports broadcast photography for a betting campaign poster. "
+        f"Scene: {scene}. Subtle lighting accents matching {primary_hex}. Crisp focus, rich contrast, "
+        f"no text, no letters, no numbers, no logos, no close-up faces or hands."
     )
 
     try:
@@ -348,9 +357,7 @@ def generate_ai_sport_backdrop(
                 response = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_modalities=["IMAGE"],
-                    ),
+                    config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
                 )
                 candidates = getattr(response, "candidates", None) or []
                 for cand in candidates:
@@ -386,16 +393,17 @@ def generate_ai_sport_backdrop(
     return _pick_cached()
 
 
-def _format_kickoff(kickoff_raw: str, is_en: bool) -> str:
+def _format_kickoff(kickoff_raw: str, is_en: bool) -> tuple[str, str]:
+    """Retourne `(date_part, time_part)` pour un rendu broadcast net et expressif."""
     raw = (kickoff_raw or "").strip()
     if not raw or raw.upper() == "TBD":
-        return ""
+        return "", ""
     try:
         dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         months = _EN_MONTHS if is_en else _FR_MONTHS
-        return f"{dt.day:02d} {months.get(dt.month, f'{dt.month:02d}')} · {dt.strftime('%H:%M')} UTC"
+        return f"{dt.day:02d} {months.get(dt.month, f'{dt.month:02d}')}", f"{dt.strftime('%H:%M')} UTC"
     except ValueError:
-        return raw.replace("T", " ").replace("+00:00", " UTC").replace("Z", " UTC")[:18]
+        return raw[:10], raw[11:16]
 
 
 def _enrich_cta_with_partner(
@@ -405,7 +413,6 @@ def _enrich_cta_with_partner(
     platform_label: str,
     is_en: bool,
 ) -> tuple[str, str, str]:
-    """Garantit que le bloc CTA mentionne clairement la plateforme partenaire."""
     plat = (platform_label or "").strip()
     if not plat:
         return headline, subline, cta
@@ -428,6 +435,7 @@ def _enrich_cta_with_partner(
 
 
 def _build_brand_header_html(brand_meta: dict[str, Any], platform_label: str) -> str:
+    """Wordmark flottant épuré SANS pilule noire (ou vrai logo PNG si fourni par la plateforme)."""
     raw_logo = str(brand_meta.get("logo_path") or "").strip()
     if raw_logo:
         low_name = Path(raw_logo).name.lower()
@@ -441,9 +449,39 @@ def _build_brand_header_html(brand_meta: dict[str, Any], platform_label: str) ->
                     pass
     safe_name = html.escape(platform_label.upper()[:28])
     return (
-        f'<div class="partner-brand">'
-        f'  <span class="partner-bar"></span>'
-        f'  <span class="partner-name">{safe_name}</span>'
+        f'<div class="partner-mark">'
+        f'  <span class="partner-slash"></span>'
+        f'  <span class="partner-word">{safe_name}</span>'
+        f'</div>'
+    )
+
+
+def _build_league_lockup_html(league_uri: str | None, competition: str) -> str:
+    """Affiche le vrai logo de ligue plein format flottant + nom en capitale (sans pilule rouge)."""
+    safe_comp = html.escape((competition or "SPORTS").upper())
+    if league_uri:
+        return (
+            f'<div class="league-lockup">'
+            f'  <img class="league-crest" src="{league_uri}" alt="" />'
+            f'  <span class="league-divider"></span>'
+            f'  <span class="league-name">{safe_comp}</span>'
+            f'</div>'
+        )
+    return f'<div class="league-lockup"><span class="league-name solo">{safe_comp}</span></div>'
+
+
+def _build_kickoff_html(date_part: str, time_part: str) -> str:
+    """Ligne horaire broadcast nette, pure blanche/or, ultra-lisible."""
+    if not date_part and not time_part:
+        return ""
+    sep = '<span class="ko-sep"></span>' if (date_part and time_part) else ""
+    return (
+        f'<div class="kickoff-bar">'
+        f'  <span class="ko-wing"></span>'
+        f'  <span class="ko-date">{html.escape(date_part)}</span>'
+        f'  {sep}'
+        f'  <span class="ko-time">{html.escape(time_part)}</span>'
+        f'  <span class="ko-wing"></span>'
         f'</div>'
     )
 
@@ -467,23 +505,20 @@ def _build_footer_html(payments: list[str], platform_label: str, is_en: bool) ->
     return (
         f'<footer class="footer">'
         f'  <div class="footer-pay">{html.escape(pay_text)}</div>'
-        f'  <div class="footer-brand">{html.escape(platform_label)}</div>'
+        f'  <div class="footer-brand">{html.escape(platform_label.upper())}</div>'
         f'  <div class="age-badge">-18</div>'
         f'</footer>'
     )
 
 
-def _build_cta_card_html(headline: str, subline: str, cta: str, platform_label: str) -> str:
-    safe_h = html.escape(headline)
-    safe_s = html.escape(subline)
-    safe_c = html.escape(cta)
-    safe_p = html.escape(platform_label.upper())
+def _build_open_cta_html(headline: str, subline: str, cta: str, platform_label: str) -> str:
+    """CTA intégré directement au flyer (zéro boîte modale sombre lourde)."""
     return (
-        f'<section class="cta-card">'
-        f'  <div class="cta-kicker">{safe_p}</div>'
-        f'  <h2 class="cta-headline">{safe_h}</h2>'
-        f'  <p class="cta-subline">{safe_s}</p>'
-        f'  <div class="cta-btn"><span>{safe_c}</span><span class="cta-arrow">&#x276F;</span></div>'
+        f'<section class="cta-open">'
+        f'  <div class="cta-kicker"><span class="kicker-dot"></span>{html.escape(platform_label.upper())}</div>'
+        f'  <h2 class="cta-headline">{html.escape(headline)}</h2>'
+        f'  <p class="cta-subline">{html.escape(subline)}</p>'
+        f'  <div class="cta-btn"><span>{html.escape(cta)}</span><span class="cta-arrow">&#x276F;</span></div>'
         f'</section>'
     )
 
@@ -494,12 +529,12 @@ def _render_agency_html(
     height: int,
     tokens: dict[str, str],
     bg_uri: str | None,
-    bg_is_fallback_photo: bool,
     brand_html: str,
     platform_label: str,
     competition: str,
     league_uri: str | None,
-    kickoff_label: str,
+    kickoff_date: str,
+    kickoff_time: str,
     team_a: str,
     team_b: str,
     badge_a_uri: str | None,
@@ -514,11 +549,13 @@ def _render_agency_html(
     live_score: dict[str, Any] | None,
     is_en: bool,
 ) -> str:
-    if bg_uri:
-        bg_filter = "blur(5px) brightness(0.42) saturate(1.1)" if bg_is_fallback_photo else "brightness(0.76) saturate(1.06)"
-        bg_layer_html = f'<div class="bg-image" style="background-image:url(\'{bg_uri}\');filter:{bg_filter};transform:scale(1.05);"></div>'
-    else:
-        bg_layer_html = ""
+    embedded_fonts = _build_embedded_font_css()
+    # Photo NETTE, RICHE, CONTRASTÉE — zéro flou et zéro voile laiteux !
+    bg_layer_html = (
+        f'<div class="bg-image" style="background-image:url(\'{bg_uri}\');"></div>'
+        if bg_uri
+        else ""
+    )
 
     score_txt = ""
     if is_live and live_score and live_score.get("home") is not None and live_score.get("away") is not None:
@@ -528,14 +565,14 @@ def _render_agency_html(
         if is_live
         else ""
     )
-    league_img_html = f'<img class="league-logo" src="{league_uri}" alt="" />' if league_uri else ""
-    safe_comp = html.escape((competition or "SPORTS").upper())
-    safe_kickoff = html.escape(kickoff_label)
+
+    league_html = _build_league_lockup_html(league_uri, competition)
+    kickoff_html = _build_kickoff_html(kickoff_date, kickoff_time)
     safe_a = html.escape(team_a.upper())
     safe_b = html.escape(team_b.upper())
     has_both = bool(badge_a_uri and badge_b_uri)
     footer_html = _build_footer_html(payments, platform_label, is_en)
-    cta_html = _build_cta_card_html(headline, subline, cta, platform_label)
+    cta_html = _build_open_cta_html(headline, subline, cta, platform_label)
     matchday_label = ("LIVE MATCH" if is_live else "MATCH DAY") if is_en else ("MATCH EN DIRECT" if is_live else "JOUR DE MATCH")
 
     if layout == "agency_gameweek_slate":
@@ -555,9 +592,9 @@ def _render_agency_html(
                 )
             else:
                 row_inner = (
-                    f'<div class="gw-team left solo"><span>{ea}</span></div>'
+                    f'<div class="gw-team solo"><span>{ea}</span></div>'
                     f'<div class="vs-circle sm">VS</div>'
-                    f'<div class="gw-team right solo"><span>{eb}</span></div>'
+                    f'<div class="gw-team solo"><span>{eb}</span></div>'
                 )
             cards_html.append(f'<div class="gw-card"><div class="gw-top">{row_inner}</div>{odds_h}</div>')
 
@@ -566,8 +603,8 @@ def _render_agency_html(
         <main class="layout-slate">
           <div class="top-bar">{brand_html}{live_pill_html}</div>
           <header class="slate-header">
+            {league_html}
             <h1 class="display-xl">{title_gw}</h1>
-            <div class="comp-chip">{league_img_html}<span>{safe_comp}</span></div>
           </header>
           <section class="gw-stack">{"".join(cards_html)}</section>
           {cta_html}
@@ -575,6 +612,7 @@ def _render_agency_html(
         {footer_html}
         """
     elif layout == "agency_banner_crest":
+        league_crest_big = f'<img class="pennant-league" src="{league_uri}" alt="" />' if league_uri else ""
         if has_both:
             matchup_html = f"""
             <div class="crest-arena">
@@ -602,14 +640,14 @@ def _render_agency_html(
           <div class="top-bar">{brand_html}{live_pill_html}</div>
           <div class="pennant-wrap">
             <div class="pennant">
-              {league_img_html}
-              <div class="pennant-comp">{safe_comp}</div>
+              {league_crest_big}
+              <div class="pennant-comp">{html.escape((competition or 'SPORTS').upper())}</div>
               <h1 class="pennant-title">{matchday_label}</h1>
-              {f'<div class="kickoff-accent">{safe_kickoff}</div>' if safe_kickoff else ''}
+              {kickoff_html}
             </div>
           </div>
           {matchup_html}
-          <section class="scoreboard-glass">
+          <section class="scoreboard-strip">
             <div class="odds-cap">{"OFFICIAL ODDS" if is_en else "COTES OFFICIELLES"}</div>
             {_build_odds_html(odds_map)}
           </section>
@@ -645,19 +683,17 @@ def _render_agency_html(
           <div class="top-bar">{brand_html}{live_pill_html}</div>
           <div class="wide-grid">
             <div class="wide-left">
-              <div class="comp-chip">{league_img_html}<span>{safe_comp}</span></div>
+              {league_html}
+              <h1 class="display-xl wide">{matchday_label}</h1>
               {left_matchup}
-              {f'<div class="kickoff-pill">{safe_kickoff}</div>' if safe_kickoff else ''}
+              {kickoff_html}
             </div>
             <div class="wide-right">
-              <div class="broadcast-panel">
-                <div class="broadcast-accent-bar"></div>
-                <div class="panel-kicker">{matchday_label}</div>
+              <div class="broadcast-odds">
                 <div class="odds-cap">{"OFFICIAL ODDS" if is_en else "COTES OFFICIELLES"}</div>
                 {_build_odds_html(odds_map)}
-                <div class="panel-divider"></div>
-                {cta_html}
               </div>
+              {cta_html}
             </div>
           </div>
         </main>
@@ -669,12 +705,12 @@ def _render_agency_html(
             <div class="crest-arena sq">
               <div class="crest-col">
                 <div class="crest-wrap lg"><img src="{badge_a_uri}" alt="" /></div>
-                <div class="team-label">{safe_a}</div>
+                <div class="team-label lg">{safe_a}</div>
               </div>
               <div class="vs-circle md">VS</div>
               <div class="crest-col">
                 <div class="crest-wrap lg"><img src="{badge_b_uri}" alt="" /></div>
-                <div class="team-label">{safe_b}</div>
+                <div class="team-label lg">{safe_b}</div>
               </div>
             </div>
             """
@@ -690,9 +726,9 @@ def _render_agency_html(
         <main class="layout-square">
           <div class="top-bar">{brand_html}{live_pill_html}</div>
           <header class="sq-header">
-            <div class="comp-chip">{league_img_html}<span>{safe_comp}</span></div>
+            {league_html}
             <h1 class="display-xl sq">{matchday_label}</h1>
-            {f'<div class="kickoff-pill">{safe_kickoff}</div>' if safe_kickoff else ''}
+            {kickoff_html}
           </header>
           {sq_matchup}
           <section class="sq-odds">{_build_odds_html(odds_map)}</section>
@@ -706,6 +742,7 @@ def _render_agency_html(
 <head>
 <meta charset="utf-8" />
 <style>
+  {embedded_fonts}
   :root {{
     --p: {tokens['primary']};
     --p-rgb: {tokens['primary_rgb']};
@@ -714,362 +751,329 @@ def _render_agency_html(
     --on-p: {tokens['on_primary']};
     --acc: {tokens['accent']};
     --acc-rgb: {tokens['accent_rgb']};
-    --on-acc: {tokens['on_accent']};
     --bg: {tokens['bg_base']};
     --bg-deep: {tokens['bg_deep']};
+    --font-display: 'KoraDisplay', 'Impact', 'Bahnschrift Condensed', 'Agency FB', Arial, sans-serif;
+    --font-body: 'Segoe UI', 'Bahnschrift', Arial, sans-serif;
   }}
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{
     width: {width}px; height: {height}px; overflow: hidden;
     background: var(--bg-deep);
     color: #FFFFFF;
-    font-family: 'Segoe UI', 'Bahnschrift', 'Inter', Arial, sans-serif;
+    font-family: var(--font-body);
     position: relative;
   }}
+  /* Photo NETTE, RICHE et VIBRANTE (zéro flou !) */
   .bg-image {{
-    position: absolute; inset: 0;
+    position: absolute; inset: 0; z-index: 0;
     background-size: cover; background-position: center;
-    z-index: 0;
+    filter: brightness(0.84) contrast(1.16) saturate(1.24);
   }}
-  .bg-mesh {{
+  /* Dégradé ciblé haut/bas pour contraste sans rendre la photo pâle ni laiteuse */
+  .bg-scrim {{
     position: absolute; inset: 0; z-index: 1;
     background:
-      radial-gradient(ellipse 72% 48% at 50% 18%, rgba(var(--p-rgb), 0.36) 0%, transparent 72%),
-      radial-gradient(ellipse 65% 42% at 15% 88%, rgba(var(--acc-rgb), 0.16) 0%, transparent 70%),
-      linear-gradient(180deg, rgba(8,11,18,0.58) 0%, rgba(8,11,18,0.44) 48%, rgba(8,11,18,0.88) 100%);
+      radial-gradient(ellipse 75% 42% at 50% 45%, rgba(var(--p-rgb), 0.14) 0%, transparent 72%),
+      linear-gradient(180deg, rgba(6,8,14,0.78) 0%, rgba(6,8,14,0.24) 36%, rgba(6,8,14,0.34) 60%, rgba(6,8,14,0.92) 88%, rgba(6,8,14,0.97) 100%);
+  }}
+  .bg-scrim.wide {{
+    background:
+      linear-gradient(90deg, rgba(6,8,14,0.28) 0%, rgba(6,8,14,0.18) 38%, rgba(6,8,14,0.72) 62%, rgba(6,8,14,0.90) 100%),
+      linear-gradient(180deg, rgba(6,8,14,0.58) 0%, rgba(6,8,14,0.10) 40%, rgba(6,8,14,0.82) 100%);
   }}
   .top-bar {{
     position: relative; z-index: 4;
     display: flex; align-items: center; justify-content: space-between;
     width: 100%;
   }}
-  .partner-brand {{
-    display: inline-flex; align-items: center; gap: 12px;
-    padding: 9px 18px 9px 12px;
-    border-radius: 999px;
-    background: rgba(10, 14, 22, 0.72);
-    border: 1px solid rgba(255,255,255,0.16);
-    backdrop-filter: blur(12px);
+  /* Wordmark plateforme SANS pilule noire */
+  .partner-mark {{
+    display: inline-flex; align-items: center; gap: 11px;
+    filter: drop-shadow(0 4px 12px rgba(0,0,0,0.8));
   }}
-  .partner-bar {{
-    width: 6px; height: 24px; border-radius: 4px;
-    background: linear-gradient(180deg, var(--p-bright), var(--p));
-    box-shadow: 0 0 12px rgba(var(--p-rgb), 0.8);
+  .partner-slash {{
+    width: 7px; height: 32px;
+    background: linear-gradient(180deg, var(--acc), var(--p-bright));
+    transform: skewX(-16deg);
+    border-radius: 2px;
+    box-shadow: 0 0 14px rgba(var(--p-rgb), 0.7);
   }}
-  .partner-name {{
-    font-size: 20px; font-weight: 900; letter-spacing: 0.08em;
-    color: #FFFFFF;
+  .partner-word {{
+    font-family: var(--font-display);
+    font-size: 30px; letter-spacing: 0.06em; color: #FFFFFF; line-height: 1;
   }}
   .partner-logo-img img {{
-    max-height: 46px; max-width: 210px; object-fit: contain;
-    filter: drop-shadow(0 4px 10px rgba(0,0,0,0.45));
+    max-height: 50px; max-width: 220px; object-fit: contain;
+    filter: drop-shadow(0 4px 12px rgba(0,0,0,0.65));
   }}
   .live-pill {{
     display: inline-flex; align-items: center; gap: 9px;
-    padding: 8px 18px; border-radius: 999px;
-    background: #DC2626; color: #FFFFFF;
-    font-size: 14px; font-weight: 800; letter-spacing: 0.06em;
-    border: 1.5px solid rgba(255,255,255,0.45);
-    box-shadow: 0 4px 18px rgba(220,38,38,0.45);
-  }}
-  .live-dot {{
-    width: 9px; height: 9px; border-radius: 50%; background: #FFFFFF;
-  }}
-  .comp-chip {{
-    display: inline-flex; align-items: center; gap: 10px;
     padding: 8px 20px; border-radius: 999px;
-    background: linear-gradient(135deg, var(--p), var(--p-dark));
-    color: var(--on-p);
-    font-size: 16px; font-weight: 800; letter-spacing: 0.1em;
-    box-shadow: 0 8px 24px rgba(var(--p-rgb), 0.35);
+    background: #DC2626; color: #FFFFFF;
+    font-family: var(--font-display); font-size: 20px; letter-spacing: 0.08em;
+    box-shadow: 0 4px 18px rgba(220,38,38,0.65);
   }}
-  .league-logo {{
-    width: 34px; height: 34px; object-fit: contain;
-    background: rgba(255,255,255,0.92); border-radius: 50%; padding: 3px;
+  .live-dot {{ width: 9px; height: 9px; border-radius: 50%; background: #FFFFFF; }}
+
+  /* Lockup de compétition plein format (fini le petit rond blanc dans une pilule rouge !) */
+  .league-lockup {{
+    display: inline-flex; align-items: center; gap: 14px;
+    filter: drop-shadow(0 6px 16px rgba(0,0,0,0.8));
   }}
-  .pennant .league-logo {{
-    width: 78px; height: 78px; padding: 8px;
-    background: rgba(255,255,255,0.96);
-    box-shadow: 0 10px 26px rgba(0,0,0,0.35);
-    margin-bottom: 10px;
+  .league-crest {{
+    width: 68px; height: 68px; object-fit: contain;
   }}
+  .league-divider {{
+    width: 3px; height: 34px; background: var(--acc); transform: skewX(-14deg);
+  }}
+  .league-name {{
+    font-family: var(--font-display);
+    font-size: 30px; letter-spacing: 0.1em; color: #FFFFFF; text-transform: uppercase;
+  }}
+  .league-name.solo {{
+    border-bottom: 3px solid var(--acc); padding-bottom: 4px;
+  }}
+
+  /* Ligne horaire broadcast ultra-lisible blanc / or */
+  .kickoff-bar {{
+    display: inline-flex; align-items: center; gap: 14px; margin-top: 8px;
+    filter: drop-shadow(0 4px 14px rgba(0,0,0,0.85));
+  }}
+  .ko-wing {{
+    width: 36px; height: 3px;
+    background: linear-gradient(90deg, transparent, var(--acc));
+  }}
+  .ko-wing:last-child {{
+    background: linear-gradient(90deg, var(--acc), transparent);
+  }}
+  .ko-date {{
+    font-family: var(--font-display); font-size: 28px; letter-spacing: 0.08em; color: #FFFFFF;
+  }}
+  .ko-sep {{
+    width: 4px; height: 22px; background: var(--p-bright); transform: skewX(-14deg);
+  }}
+  .ko-time {{
+    font-family: var(--font-display); font-size: 28px; letter-spacing: 0.08em; color: var(--acc);
+  }}
+
   .display-xl {{
-    font-family: 'Segoe UI Black', 'Bahnschrift', 'Segoe UI', Arial, sans-serif;
-    font-size: 62px; font-weight: 900; letter-spacing: 0.02em;
-    text-transform: uppercase; line-height: 1.02;
-    text-shadow: 0 8px 28px rgba(0,0,0,0.62);
+    font-family: var(--font-display);
+    font-size: 88px; letter-spacing: 0.04em; line-height: 0.96;
+    text-transform: uppercase; color: #FFFFFF;
+    text-shadow: 0 8px 28px rgba(0,0,0,0.82), 0 2px 0 rgba(var(--p-rgb), 0.75);
   }}
-  .display-xl.sq {{ font-size: 68px; margin-top: 12px; }}
+  .display-xl.sq {{ font-size: 92px; margin-top: 6px; }}
+  .display-xl.wide {{ font-size: 62px; margin: 4px 0 8px; }}
+
   .crest-wrap {{
     position: relative; display: flex; align-items: center; justify-content: center;
-    border-radius: 50%;
-    background: radial-gradient(circle, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.06) 52%, transparent 74%);
   }}
-  .crest-wrap::after {{
-    content: ''; position: absolute; inset: 8%; border-radius: 50%;
-    box-shadow: 0 0 42px rgba(var(--p-rgb), 0.32);
+  .crest-wrap::before {{
+    content: ''; position: absolute; inset: -10%; border-radius: 50%;
+    background: radial-gradient(circle, rgba(255,255,255,0.22) 0%, rgba(var(--p-rgb),0.14) 45%, transparent 72%);
     pointer-events: none;
   }}
-  .crest-wrap.xl {{ width: 224px; height: 224px; }}
-  .crest-wrap.xl img {{ width: 178px; height: 178px; object-fit: contain; filter: drop-shadow(0 12px 24px rgba(0,0,0,0.6)); }}
-  .crest-wrap.lg {{ width: 176px; height: 176px; }}
-  .crest-wrap.lg img {{ width: 142px; height: 142px; object-fit: contain; filter: drop-shadow(0 10px 20px rgba(0,0,0,0.55)); }}
-  .crest-wrap.sm {{ width: 88px; height: 88px; flex-shrink: 0; }}
-  .crest-wrap.sm img {{ width: 68px; height: 68px; object-fit: contain; filter: drop-shadow(0 5px 12px rgba(0,0,0,0.5)); }}
+  .crest-wrap.xl {{ width: 210px; height: 210px; }}
+  .crest-wrap.xl img {{ width: 190px; height: 190px; object-fit: contain; filter: drop-shadow(0 12px 24px rgba(0,0,0,0.75)); position: relative; z-index: 1; }}
+  .crest-wrap.lg {{ width: 174px; height: 174px; }}
+  .crest-wrap.lg img {{ width: 158px; height: 158px; object-fit: contain; filter: drop-shadow(0 10px 22px rgba(0,0,0,0.72)); position: relative; z-index: 1; }}
+  .crest-wrap.sm {{ width: 82px; height: 82px; flex-shrink: 0; }}
+  .crest-wrap.sm img {{ width: 72px; height: 72px; object-fit: contain; filter: drop-shadow(0 6px 14px rgba(0,0,0,0.65)); position: relative; z-index: 1; }}
+
   .vs-circle {{
     display: flex; align-items: center; justify-content: center; flex-shrink: 0;
     border-radius: 50%;
     background: linear-gradient(135deg, var(--p-bright), var(--p));
     color: var(--on-p);
-    font-weight: 900; letter-spacing: 0.04em;
-    border: 2px solid rgba(255,255,255,0.75);
-    box-shadow: 0 8px 24px rgba(var(--p-rgb), 0.48);
+    font-family: var(--font-display); letter-spacing: 0.06em;
+    border: 2px solid rgba(255,255,255,0.85);
+    box-shadow: 0 8px 26px rgba(var(--p-rgb), 0.6);
   }}
-  .vs-circle.lg {{ width: 72px; height: 72px; font-size: 24px; }}
-  .vs-circle.md {{ width: 62px; height: 62px; font-size: 20px; }}
-  .vs-circle.sm {{ width: 52px; height: 52px; font-size: 16px; }}
-  .crest-col {{
-    display: flex; flex-direction: column; align-items: center; gap: 14px;
-    flex: 1; min-width: 0;
-  }}
+  .vs-circle.lg {{ width: 76px; height: 76px; font-size: 32px; }}
+  .vs-circle.md {{ width: 66px; height: 66px; font-size: 27px; }}
+  .vs-circle.sm {{ width: 52px; height: 52px; font-size: 22px; }}
+
+  .crest-col {{ display: flex; flex-direction: column; align-items: center; gap: 14px; flex: 1; min-width: 0; }}
   .team-label {{
-    font-size: 25px; font-weight: 900; letter-spacing: 0.03em;
-    text-align: center; line-height: 1.1;
-    text-shadow: 0 4px 16px rgba(0,0,0,0.7);
-    max-width: 340px;
+    font-family: var(--font-display); font-size: 40px; letter-spacing: 0.04em;
+    text-align: center; line-height: 1.02; color: #FFFFFF;
+    text-shadow: 0 5px 18px rgba(0,0,0,0.88);
+    max-width: 390px;
   }}
-  .team-label.sm {{ font-size: 21px; max-width: 240px; }}
-  .typo-arena {{
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 16px; width: 100%; padding: 14px 20px;
-  }}
+  .team-label.lg {{ font-size: 42px; }}
+  .team-label.sm {{ font-size: 30px; max-width: 280px; }}
+  .typo-arena {{ display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; width: 100%; }}
   .team-xxl {{
-    font-family: 'Segoe UI Black', 'Bahnschrift', Arial, sans-serif;
-    font-size: 48px; font-weight: 900; text-align: center; line-height: 1.05;
-    text-shadow: 0 6px 22px rgba(0,0,0,0.68);
+    font-family: var(--font-display); font-size: 58px; letter-spacing: 0.04em;
+    text-align: center; line-height: 1.0; color: #FFFFFF;
+    text-shadow: 0 8px 26px rgba(0,0,0,0.85);
   }}
-  .team-xxl.wide {{ font-size: 40px; }}
+  .team-xxl.wide {{ font-size: 46px; }}
+
   .odds-cap {{
-    font-size: 12px; font-weight: 800; letter-spacing: 0.16em;
-    color: rgba(255,255,255,0.72); text-transform: uppercase; margin-bottom: 10px;
-    text-align: center;
+    font-family: var(--font-display); font-size: 18px; letter-spacing: 0.16em;
+    color: var(--acc); text-transform: uppercase; margin-bottom: 10px;
+    text-align: center; text-shadow: 0 2px 10px rgba(0,0,0,0.8);
   }}
-  .odds-row {{
-    display: flex; align-items: stretch; justify-content: center; gap: 14px;
-  }}
+  .odds-row {{ display: flex; align-items: stretch; justify-content: center; gap: 14px; }}
   .odd-pill {{
-    min-width: 126px; padding: 10px 18px; border-radius: 14px;
-    background: rgba(255,255,255,0.96); color: #0F172A;
+    min-width: 132px; padding: 10px 20px; border-radius: 12px;
+    background: rgba(255,255,255,0.97); color: #0B1120;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    box-shadow: 0 8px 20px rgba(0,0,0,0.32);
+    box-shadow: 0 10px 24px rgba(0,0,0,0.42);
   }}
   .odd-pill.primary {{
     background: linear-gradient(135deg, var(--p-bright), var(--p));
     color: var(--on-p);
-    box-shadow: 0 8px 22px rgba(var(--p-rgb), 0.45);
+    box-shadow: 0 10px 26px rgba(var(--p-rgb), 0.55);
   }}
-  .odd-k {{ font-size: 12px; font-weight: 800; opacity: 0.78; letter-spacing: 0.08em; }}
-  .odd-v {{ font-size: 28px; font-weight: 900; line-height: 1.1; }}
-  .odds-row.compact .odd-pill {{ min-width: 108px; padding: 7px 14px; border-radius: 12px; }}
+  .odd-k {{ font-size: 13px; font-weight: 900; opacity: 0.8; letter-spacing: 0.08em; }}
+  .odd-v {{ font-family: var(--font-display); font-size: 36px; line-height: 1.05; }}
+  .odds-row.compact .odd-pill {{ min-width: 112px; padding: 7px 14px; border-radius: 10px; }}
   .odds-row.compact .odd-k {{ font-size: 11px; }}
-  .odds-row.compact .odd-v {{ font-size: 22px; }}
-  .cta-card {{
-    position: relative; width: 100%;
-    padding: 24px 32px; border-radius: 24px;
-    background: linear-gradient(180deg, rgba(16,22,34,0.88) 0%, rgba(10,14,22,0.94) 100%);
-    border: 1.5px solid rgba(var(--p-rgb), 0.65);
-    box-shadow: 0 18px 42px rgba(0,0,0,0.52), 0 0 36px rgba(var(--p-rgb), 0.22);
-    backdrop-filter: blur(18px);
-    display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px;
-  }}
-  .cta-card::before {{
-    content: ''; position: absolute; top: 0; left: 16%; right: 16%; height: 4px;
-    border-radius: 0 0 4px 4px;
-    background: linear-gradient(90deg, transparent, var(--acc), var(--p-bright), transparent);
+  .odds-row.compact .odd-v {{ font-size: 28px; }}
+
+  /* CTA ouvert directement intégré au flyer (ZÉRO boîte noire de modale !) */
+  .cta-open {{
+    position: relative; width: 100%; padding: 8px 16px 4px;
+    display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px;
   }}
   .cta-kicker {{
-    font-size: 12px; font-weight: 900; letter-spacing: 0.18em;
+    display: inline-flex; align-items: center; gap: 9px;
+    font-family: var(--font-display); font-size: 18px; letter-spacing: 0.16em;
     color: var(--acc); text-transform: uppercase;
+    text-shadow: 0 2px 12px rgba(0,0,0,0.9);
   }}
+  .kicker-dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--p-bright); }}
   .cta-headline {{
-    font-family: 'Segoe UI Black', 'Bahnschrift', Arial, sans-serif;
-    font-size: 29px; font-weight: 900; letter-spacing: 0.02em;
-    color: #FFFFFF; text-transform: uppercase; line-height: 1.1;
+    font-family: var(--font-display); font-size: 42px; letter-spacing: 0.03em;
+    color: #FFFFFF; text-transform: uppercase; line-height: 1.04;
+    text-shadow: 0 6px 24px rgba(0,0,0,0.9);
   }}
   .cta-subline {{
-    font-size: 19px; font-weight: 600; line-height: 1.32;
-    color: rgba(255,255,255,0.94); max-width: 780px;
+    font-size: 20px; font-weight: 600; line-height: 1.3;
+    color: rgba(255,255,255,0.96); max-width: 820px;
+    text-shadow: 0 3px 16px rgba(0,0,0,0.9);
   }}
   .cta-btn {{
-    margin-top: 6px;
+    margin-top: 8px;
     display: inline-flex; align-items: center; justify-content: center; gap: 14px;
-    padding: 15px 36px; border-radius: 999px;
+    padding: 15px 42px; border-radius: 999px;
     background: linear-gradient(135deg, var(--p-bright), var(--p));
     color: var(--on-p);
-    font-size: 19px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase;
-    box-shadow: 0 10px 28px rgba(var(--p-rgb), 0.55);
+    font-family: var(--font-display); font-size: 26px; letter-spacing: 0.07em; text-transform: uppercase;
+    box-shadow: 0 12px 32px rgba(var(--p-rgb), 0.65), 0 0 0 2px rgba(255,255,255,0.28);
   }}
-  .cta-arrow {{ font-size: 16px; }}
-  .kickoff-pill {{
-    margin-top: 12px;
-    padding: 8px 22px; border-radius: 999px;
-    background: rgba(12,16,24,0.8);
-    border: 1px solid rgba(var(--acc-rgb), 0.55);
-    color: var(--acc); font-size: 18px; font-weight: 800; letter-spacing: 0.08em;
-  }}
-  .kickoff-accent {{
-    margin-top: 10px;
-    font-size: 24px; font-weight: 900; letter-spacing: 0.06em;
-    color: var(--acc);
-  }}
+  .cta-arrow {{ font-size: 20px; }}
+
   .footer {{
-    position: absolute; bottom: 0; left: 0; right: 0; height: 64px; z-index: 5;
+    position: absolute; bottom: 0; left: 0; right: 0; height: 62px; z-index: 5;
     padding: 0 38px;
-    background: rgba(7, 10, 16, 0.94);
-    border-top: 1px solid rgba(255,255,255,0.1);
+    background: rgba(5, 8, 14, 0.94);
+    border-top: 2px solid rgba(var(--p-rgb), 0.65);
     display: flex; align-items: center; justify-content: space-between;
   }}
-  .footer-pay {{ font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.82); }}
-  .footer-brand {{ font-size: 16px; font-weight: 900; color: #FFFFFF; letter-spacing: 0.04em; }}
+  .footer-pay {{ font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.88); letter-spacing: 0.02em; }}
+  .footer-brand {{ font-family: var(--font-display); font-size: 21px; color: #FFFFFF; letter-spacing: 0.08em; }}
   .age-badge {{
     width: 36px; height: 36px; border-radius: 50%;
-    background: #DC2626; color: #FFFFFF;
-    border: 2px solid #FFFFFF;
+    background: #DC2626; color: #FFFFFF; border: 2px solid #FFFFFF;
     display: flex; align-items: center; justify-content: center;
     font-size: 13px; font-weight: 900;
   }}
 
   /* Layout 1: Gameweek Slate (1080x1350) */
   .layout-slate {{
-    position: relative; z-index: 3; height: calc(100% - 64px);
-    padding: 34px 44px 32px;
+    position: relative; z-index: 3; height: calc(100% - 62px);
+    padding: 32px 44px 30px;
     display: flex; flex-direction: column; justify-content: space-between; align-items: center;
   }}
-  .slate-header {{ display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }}
-  .gw-stack {{ width: 100%; display: flex; flex-direction: column; gap: 22px; }}
+  .slate-header {{ display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }}
+  .gw-stack {{ width: 100%; display: flex; flex-direction: column; gap: 20px; }}
   .gw-card {{
-    position: relative; width: 100%; padding: 20px 28px 18px;
-    border-radius: 22px;
-    background: rgba(14, 19, 30, 0.80);
-    border: 1px solid rgba(255,255,255,0.14);
-    backdrop-filter: blur(20px);
-    box-shadow: 0 14px 34px rgba(0,0,0,0.44);
-    display: flex; flex-direction: column; gap: 14px;
+    position: relative; width: 100%; padding: 18px 28px 16px;
+    border-radius: 18px;
+    background: rgba(8, 12, 20, 0.78);
+    border: 1px solid rgba(255,255,255,0.18);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 14px 30px rgba(0,0,0,0.52);
+    display: flex; flex-direction: column; gap: 12px;
     overflow: hidden;
   }}
   .gw-card::before {{
-    content: ''; position: absolute; left: 0; top: 18%; bottom: 18%; width: 6px;
-    border-radius: 0 6px 6px 0;
+    content: ''; position: absolute; left: 0; top: 14%; bottom: 14%; width: 6px;
+    border-radius: 0 4px 4px 0;
     background: linear-gradient(180deg, var(--acc), var(--p));
   }}
-  .gw-top {{
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  }}
+  .gw-top {{ display: flex; align-items: center; justify-content: space-between; gap: 14px; }}
   .gw-team {{
     flex: 1; display: flex; align-items: center; gap: 16px; min-width: 0;
-    font-size: 26px; font-weight: 900; letter-spacing: 0.02em;
-    color: #FFFFFF; line-height: 1.08;
+    font-family: var(--font-display); font-size: 34px; letter-spacing: 0.04em;
+    color: #FFFFFF; line-height: 1.02;
   }}
   .gw-team.left {{ justify-content: flex-start; text-align: left; }}
   .gw-team.right {{ justify-content: flex-end; text-align: right; }}
-  .gw-team.solo.left {{ justify-content: center; text-align: center; }}
-  .gw-team.solo.right {{ justify-content: center; text-align: center; }}
+  .gw-team.solo {{ justify-content: center; text-align: center; }}
 
-  /* Layout 2: Banner Crest (1080x1350) */
+  /* Layout 2: Banner Crest (1080x1350) — composition validée par l'utilisateur */
   .layout-banner {{
-    position: relative; z-index: 3; height: calc(100% - 64px);
-    padding: 0 44px 34px;
+    position: relative; z-index: 3; height: calc(100% - 62px);
+    padding: 0 44px 30px;
     display: flex; flex-direction: column; justify-content: space-between; align-items: center;
   }}
-  .layout-banner .top-bar {{ position: absolute; top: 30px; left: 38px; right: 38px; width: auto; }}
-  .pennant-wrap {{ width: 580px; margin: 0 auto; filter: drop-shadow(0 18px 34px rgba(0,0,0,0.58)); }}
+  .layout-banner .top-bar {{ position: absolute; top: 28px; left: 36px; right: 36px; width: auto; }}
+  .pennant-wrap {{ width: 590px; margin: 0 auto; filter: drop-shadow(0 18px 34px rgba(0,0,0,0.68)); }}
   .pennant {{
-    padding: 40px 36px 68px;
-    background: linear-gradient(180deg, rgba(16,22,34,0.96) 0%, rgba(var(--p-rgb), 0.28) 100%);
+    padding: 36px 34px 66px;
+    background: linear-gradient(180deg, rgba(10,14,24,0.96) 0%, rgba(var(--p-rgb), 0.42) 100%);
     clip-path: polygon(0 0, 100% 0, 100% 80%, 50% 100%, 0 80%);
-    border-top: 5px solid var(--p);
+    border-top: 6px solid var(--p);
     display: flex; flex-direction: column; align-items: center; text-align: center;
   }}
-  .pennant-comp {{ font-size: 16px; font-weight: 800; letter-spacing: 0.16em; color: rgba(255,255,255,0.86); }}
-  .pennant-title {{
-    margin-top: 8px;
-    font-family: 'Segoe UI Black', 'Bahnschrift', Arial, sans-serif;
-    font-size: 56px; font-weight: 900; color: #FFFFFF; line-height: 1.02;
-  }}
-  .crest-arena {{
-    width: 100%; display: flex; align-items: center; justify-content: space-around; gap: 20px;
-    padding: 8px 10px;
-  }}
-  .scoreboard-glass {{
-    width: 100%; padding: 20px 28px;
-    border-radius: 22px;
-    background: rgba(14, 19, 30, 0.78);
-    border: 1px solid rgba(255,255,255,0.14);
-    backdrop-filter: blur(16px);
+  .pennant-league {{ width: 84px; height: 84px; object-fit: contain; margin-bottom: 8px; filter: drop-shadow(0 6px 14px rgba(0,0,0,0.5)); }}
+  .pennant-comp {{ font-family: var(--font-display); font-size: 24px; letter-spacing: 0.14em; color: var(--acc); }}
+  .pennant-title {{ font-family: var(--font-display); font-size: 76px; letter-spacing: 0.04em; color: #FFFFFF; line-height: 0.98; margin: 4px 0 8px; }}
+  .crest-arena {{ width: 100%; display: flex; align-items: center; justify-content: space-around; gap: 18px; }}
+  .scoreboard-strip {{
+    width: 100%; padding: 14px 20px;
+    display: flex; flex-direction: column; align-items: center;
   }}
 
   /* Layout 3: Broadcast Wide (1280x720) */
   .layout-wide {{
-    position: relative; z-index: 3; height: calc(100% - 64px);
-    padding: 28px 46px 26px;
-    display: flex; flex-direction: column; gap: 18px;
+    position: relative; z-index: 3; height: calc(100% - 62px);
+    padding: 26px 46px 24px;
+    display: flex; flex-direction: column; gap: 10px;
   }}
-  .wide-grid {{
-    flex: 1; display: grid; grid-template-columns: 1.15fr 0.95fr; gap: 36px; align-items: center;
-  }}
-  .wide-left {{
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
-    text-align: center;
-  }}
-  .wide-crests {{
-    width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 14px;
-  }}
-  .broadcast-panel {{
-    position: relative; width: 100%; padding: 26px 28px 24px;
-    border-radius: 24px;
-    background: rgba(12, 16, 26, 0.84);
-    border: 1px solid rgba(255,255,255,0.14);
-    backdrop-filter: blur(20px);
-    box-shadow: 0 20px 44px rgba(0,0,0,0.52);
-    display: flex; flex-direction: column; align-items: center;
-  }}
-  .broadcast-accent-bar {{
-    position: absolute; top: 0; left: 20%; right: 20%; height: 4px;
-    border-radius: 0 0 4px 4px; background: var(--p);
-  }}
-  .panel-kicker {{
-    font-size: 16px; font-weight: 900; letter-spacing: 0.16em; color: var(--acc); margin-bottom: 10px;
-  }}
-  .panel-divider {{ width: 80%; height: 1px; background: rgba(255,255,255,0.12); margin: 18px 0 14px; }}
-  .broadcast-panel .cta-card {{
-    background: transparent; border: none; box-shadow: none; padding: 0; backdrop-filter: none;
-  }}
-  .broadcast-panel .cta-card::before {{ display: none; }}
-  .broadcast-panel .cta-kicker {{ display: none; }}
-  .broadcast-panel .cta-headline {{ font-size: 24px; }}
-  .broadcast-panel .cta-subline {{ font-size: 16px; }}
-  .broadcast-panel .cta-btn {{ padding: 13px 28px; font-size: 16px; }}
+  .wide-grid {{ flex: 1; display: grid; grid-template-columns: 1.15fr 0.95fr; gap: 36px; align-items: center; }}
+  .wide-left {{ display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }}
+  .wide-crests {{ width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 14px; }}
+  .wide-right {{ display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; }}
+  .broadcast-odds {{ width: 100%; }}
+  .wide-right .cta-headline {{ font-size: 34px; }}
+  .wide-right .cta-subline {{ font-size: 17px; }}
+  .wide-right .cta-btn {{ font-size: 22px; padding: 13px 32px; }}
 
   /* Layout 4: Clash Square (1080x1080) */
   .layout-square {{
-    position: relative; z-index: 3; height: calc(100% - 64px);
-    padding: 32px 44px 28px;
+    position: relative; z-index: 3; height: calc(100% - 62px);
+    padding: 30px 44px 26px;
     display: flex; flex-direction: column; justify-content: space-between; align-items: center;
   }}
-  .sq-header {{ display: flex; flex-direction: column; align-items: center; text-align: center; }}
+  .sq-header {{ display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; }}
   .sq-odds {{ width: 100%; }}
 </style>
 </head>
 <body>
   {bg_layer_html}
-  <div class="bg-mesh"></div>
+  <div class="bg-scrim{' wide' if layout == 'agency_broadcast_wide' else ''}"></div>
   {body_html}
 </body>
 </html>"""
 
 
 def render_html_to_png(html_doc: str, width: int, height: int, output_path: Path) -> Path:
-    """Rend une page HTML/CSS autonome en PNG haute netteté via Playwright/Chromium."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     exec_path = _find_browser_executable()
     with sync_playwright() as p:
@@ -1120,7 +1124,6 @@ def export_agency_poster(
     tokens = _build_brand_tokens(brand_meta)
 
     bg_uri: str | None = None
-    bg_is_fallback_photo = False
     if enable_ai_backdrop:
         ai_path = generate_ai_sport_backdrop(
             theme_name=theme_name,
@@ -1133,13 +1136,13 @@ def export_agency_poster(
             bg_uri = _file_to_data_uri(ai_path)
     if bg_uri is None and fallback_photo is not None:
         bg_uri = _pil_to_data_uri(fallback_photo, fmt="JPEG")
-        bg_is_fallback_photo = True
 
     headline_e, subline_e, cta_e = _enrich_cta_with_partner(headline, subline, cta, platform_label, is_en)
     brand_html = _build_brand_header_html(brand_meta, platform_label)
     league_uri = _pil_to_data_uri(league_badge) if league_badge is not None else None
     badge_a_uri = _pil_to_data_uri(badge_a) if badge_a is not None else None
     badge_b_uri = _pil_to_data_uri(badge_b) if badge_b is not None else None
+    ko_date, ko_time = _format_kickoff(kickoff_raw, is_en)
 
     slate_entries: list[dict[str, Any]] = []
     for entry in slate_matches[:3]:
@@ -1171,12 +1174,12 @@ def export_agency_poster(
         height=height,
         tokens=tokens,
         bg_uri=bg_uri,
-        bg_is_fallback_photo=bg_is_fallback_photo,
         brand_html=brand_html,
         platform_label=platform_label,
         competition=competition,
         league_uri=league_uri,
-        kickoff_label=_format_kickoff(kickoff_raw, is_en),
+        kickoff_date=ko_date,
+        kickoff_time=ko_time,
         team_a=team_a,
         team_b=team_b,
         badge_a_uri=badge_a_uri,
