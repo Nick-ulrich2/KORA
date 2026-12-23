@@ -47,11 +47,9 @@ _RETRY_LAYOUT_ROTATION = (
     "gameweek_slate",
 )
 _RETRY_PALETTE_ROTATION = (
-    "royal_cobalt",
-    "pitch_emerald",
-    "midnight_gold",
-    "sports_amber",
-    "brand_crimson",
+    "broadcast_dark",
+    "brand_signature",
+    "editorial_light",
 )
 
 

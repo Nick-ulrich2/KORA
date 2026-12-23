@@ -61,8 +61,8 @@ def generate_structured_output(
         requested_models.extend(app_settings.gemini_prod_models)
 
     # Modèles de secours fiables au cas où ceux du fichier .env seraient indisponibles.
-    requested_models.append("gemini-2.5-flash")
-    requested_models.append("gemini-2.5-flash-lite")
+    requested_models.append("gemini-3.5-flash-lite")
+    requested_models.append("gemini-3.5-flash")
 
     # On enlève les doublons et les noms vides, et on garde au maximum 3 essais.
     models_to_try: list[str] = []
@@ -147,8 +147,8 @@ def analyze_image_structured(
     for candidate in (
         app_settings.gemini_dev_model,
         *app_settings.gemini_prod_models,
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
     ):
         if candidate and candidate not in models_to_try:
             models_to_try.append(candidate)
