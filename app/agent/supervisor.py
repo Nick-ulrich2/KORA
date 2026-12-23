@@ -40,11 +40,10 @@ from app.services.collector_service import CollectorError
 logger = logging.getLogger(__name__)
 
 _RETRY_LAYOUT_ROTATION = (
-    "stadium_hero",
-    "vertical_split",
-    "diagonal_clash",
-    "banner_crest",
-    "gameweek_slate",
+    "agency_broadcast_wide",
+    "agency_banner_crest",
+    "agency_clash_square",
+    "agency_gameweek_slate",
 )
 _RETRY_PALETTE_ROTATION = (
     "broadcast_dark",

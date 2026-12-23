@@ -361,6 +361,119 @@ class TestV3AutonomousAgent(unittest.TestCase):
             listing = list_agent_runs(db_url, "plateforme-bet-1")
             self.assertEqual(len(listing["runs"]), 1)
 
+    def test_agency_poster_dimensions_and_partner_branding(self) -> None:
+        from PIL import Image
+
+        from app.ai.agency_poster import AGENCY_LAYOUT_DIMENSIONS, export_agency_poster
+        from app.ai.schemas import CampaignKPIs, MarketingBriefV2, MatchRecommendation, SmsCampaignDraft
+
+        brief = MarketingBriefV2(
+            brief_title="Agency Test",
+            brand_name="Partner A",
+            target_segment="Parieurs",
+            eligible_critical_players=50,
+            responsible_gambling_excluded_count=2,
+            recommended_lever="Match Phare",
+            campaign_objective="Engager.",
+            mechanics=["Cotes"],
+            local_payment_integration=["EcoCash"],
+            operational_instructions=["Relire"],
+            compliance_guardrails=["RG"],
+            featured_matches=[
+                MatchRecommendation(
+                    match_label="Arsenal vs Liverpool",
+                    competition="Premier League",
+                    kickoff_time_utc="2026-12-26T20:00:00Z",
+                    suggested_odds_angle="1/X/2",
+                    campaign_hook="Choc",
+                )
+            ],
+            sms_draft=SmsCampaignDraft(
+                sms_text="Arsenal vs Liverpool sur Partner A !",
+                target_url="partnera.com",
+                featured_match="Arsenal vs Liverpool",
+            ),
+            kpis=CampaignKPIs(
+                primary_metric="Clics",
+                target_horizon_days=7,
+                success_criteria=["+10%"],
+            ),
+        )
+        cfg = _offline_settings()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for layout, expected_size in AGENCY_LAYOUT_DIMENSIONS.items():
+                out = root / f"{layout}.png"
+                export_agency_poster(
+                    brief=brief,
+                    output_path=out,
+                    brand_meta={
+                        "name": "PremierBet Africa",
+                        "domain": "premierbet.africa",
+                        "primary_color": "#00A859",
+                        "secondary_color": "#071A12",
+                        "payment_methods": ["EcoCash"],
+                    },
+                    competition="Premier League",
+                    team_a="Arsenal",
+                    team_b="Liverpool",
+                    badge_a=None,
+                    badge_b=None,
+                    league_badge=None,
+                    slate_matches=[{"team_a": "Arsenal", "team_b": "Liverpool", "odds": {"1": 1.85, "X": 3.5, "2": 4.2}}],
+                    odds_map={"1": 1.85, "X": 3.5, "2": 4.2},
+                    kickoff_raw="2026-12-26T20:00:00Z",
+                    headline="FAITES VIBRER LE STADE",
+                    subline="Placez votre pari avant le coup d'envoi.",
+                    cta="PARIER MAINTENANT",
+                    payments=["EcoCash"],
+                    platform_label="premierbet.africa",
+                    theme_name="football",
+                    is_live=False,
+                    live_score=None,
+                    is_en=False,
+                    enable_ai_backdrop=False,
+                    settings=cfg,
+                    layout_override=layout,
+                )
+                with Image.open(out) as im:
+                    self.assertEqual(im.size, expected_size)
+
+            blue_out = root / "blue.png"
+            export_agency_poster(
+                brief=brief,
+                output_path=blue_out,
+                brand_meta={
+                    "name": "SkyLine Bet",
+                    "domain": "skylinebet.com",
+                    "primary_color": "#1D4ED8",
+                    "secondary_color": "#060D21",
+                    "payment_methods": ["Visa"],
+                },
+                competition="Premier League",
+                team_a="Arsenal",
+                team_b="Liverpool",
+                badge_a=None,
+                badge_b=None,
+                league_badge=None,
+                slate_matches=[{"team_a": "Arsenal", "team_b": "Liverpool", "odds": {"1": 1.85, "X": 3.5, "2": 4.2}}],
+                odds_map={"1": 1.85, "X": 3.5, "2": 4.2},
+                kickoff_raw="2026-12-26T20:00:00Z",
+                headline="FAITES VIBRER LE STADE",
+                subline="Placez votre pari avant le coup d'envoi.",
+                cta="PARIER MAINTENANT",
+                payments=["Visa"],
+                platform_label="skylinebet.com",
+                theme_name="football",
+                is_live=False,
+                live_score=None,
+                is_en=False,
+                enable_ai_backdrop=False,
+                settings=cfg,
+                layout_override="agency_clash_square",
+            )
+            self.assertNotEqual((root / "agency_clash_square.png").read_bytes(), blue_out.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()
