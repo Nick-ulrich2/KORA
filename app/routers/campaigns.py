@@ -15,10 +15,12 @@ CONTEXTE DANS LE PROJET :
 
 from __future__ import annotations
 
+import io
+import zipfile
 from typing import Any, Literal
 
 from fastapi import APIRouter, Cookie, Header, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from app.ai.schemas import CampaignGenerateRequest, CampaignSmsUpdateRequest
 from app.core.state_backend import DistributedRateLimiter
@@ -155,5 +157,41 @@ def build_campaigns_router(app_runtime: AppRuntime) -> APIRouter:
     ) -> FileResponse:
         """Télécharge ou affiche l'affiche marketing PNG générée pour la campagne."""
         return _download_campaign_file(slug, campaign_id, "poster", authorization, cookie_token)
+
+    @router.get("/api/v1/workspace/{slug}/campaigns/{campaign_id}/pack.zip")
+    def workspace_campaign_pack_zip(
+        slug: str,
+        campaign_id: str,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ) -> StreamingResponse:
+        """Regroupe les 4 livrables (Affiche PNG, PDF, Excel, SMS .txt) dans un ZIP téléchargeable."""
+        platform_slug, _token_data, _connected_user = app_runtime.authorize_workspace(slug, authorization, cookie_token)
+        pdf_path = get_campaign_export_path(app_runtime.active_db_url, platform_slug, campaign_id, kind="pdf")
+        excel_path = get_campaign_export_path(app_runtime.active_db_url, platform_slug, campaign_id, kind="excel")
+        poster_path = get_campaign_export_path(app_runtime.active_db_url, platform_slug, campaign_id, kind="poster")
+
+        # Récupère le dernier SMS sauvegardé pour l'inclure en fichier texte.
+        campaigns_data = list_tenant_campaigns(app_runtime.active_db_url, platform_slug, limit=100)
+        sms_content = ""
+        for item in campaigns_data.get("campaigns") or []:
+            if item.get("campaign_id") == campaign_id:
+                sms_content = str(item.get("sms_text") or "")
+                break
+
+        zip_buffer = io.BytesIO()
+        with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.write(poster_path, arcname=poster_path.name)
+            zf.write(pdf_path, arcname=pdf_path.name)
+            zf.write(excel_path, arcname=excel_path.name)
+            zf.writestr("sms_campagne.txt", sms_content.encode("utf-8"))
+        zip_buffer.seek(0)
+
+        filename = f"kora_pack_{platform_slug}_{campaign_id}.zip"
+        return StreamingResponse(
+            zip_buffer,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     return router

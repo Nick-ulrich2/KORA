@@ -1,0 +1,288 @@
+"""Tests unitaires et d'intégration de la Mini-UI Web Kora V3, du Chat et du Data Analyst SQL."""
+
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.agent.analyst import (
+    SqlSecurityError,
+    answer_open_question,
+    execute_readonly_query,
+    sync_tenant_player_profiles,
+    validate_and_scope_readonly_sql,
+)
+from app.collector.base import BasePlatformScraper, MatchRecord, ScrapeBatch
+from app.core.config import Settings
+from app.db.database import get_connection, init_database
+from app.main import create_app
+from app.services.auth_service import seed_default_users
+from tests.test_v3_autonomous_agent import _build_synthetic_players_csv
+
+
+class _StubSportsScraper(BasePlatformScraper):
+    def collect_all(self) -> ScrapeBatch:
+        return self.collect_live_fast()
+
+    def collect_live_fast(self) -> ScrapeBatch:
+        return ScrapeBatch(
+            matches=[
+                MatchRecord(
+                    external_match_id="m_ars_liv",
+                    competition="Premier League",
+                    home_team="Arsenal",
+                    away_team="Liverpool",
+                    kickoff_at_utc="2026-12-23T20:00:00Z",
+                    match_status="live",
+                    odd_1=2.15,
+                    odd_x=3.40,
+                    odd_2=3.20,
+                    pre_match_stats={"sport_key": "soccer_epl", "sport_group": "Football"},
+                )
+            ]
+        )
+
+
+def _offline_settings(db_url: str) -> Settings:
+    return Settings(
+        app_env="test",
+        database_url=db_url,
+        secret_key="test-secret-key-at-least-32-characters-long",
+        gemini_api_key="",
+        odds_api_key="",
+        enable_scheduler=False,
+        enable_autonomous_agent=False,
+    )
+
+
+class TestV3ChatUiAndSettings(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.db_path = self.root / "kora_v3_test.db"
+        self.db_url = f"sqlite:///{self.db_path.as_posix()}"
+        self.csv_path = self.root / "players.csv"
+        self.exports_dir = self.root / "exports"
+        self.models_dir = self.root / "models"
+        _build_synthetic_players_csv(self.csv_path, n_unique=120)
+
+        init_database(self.db_url)
+        seed_default_users(self.db_url)
+
+        self.settings = _offline_settings(self.db_url)
+        self.app = create_app(
+            database_url=self.db_url,
+            scraper_override=_StubSportsScraper(tenant_slug="plateforme-bet-1"),
+            dataset_path_override=self.csv_path,
+            models_dir_override=self.models_dir,
+            exports_dir_override=self.exports_dir,
+            enable_scheduler=False,
+            settings_override=self.settings,
+        )
+        self.client = TestClient(self.app)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _login(self, email: str, password: str, tenant_slug: str | None = None, remember_me: bool = False) -> dict:
+        payload = {"email": email, "password": password, "remember_me": remember_me}
+        if tenant_slug is not None:
+            payload["tenant_slug"] = tenant_slug
+        resp = self.client.post("/api/v1/auth/login", json=payload)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return resp.json()
+
+    def test_ui_root_served(self) -> None:
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Kora V3", resp.text)
+        self.assertIn("/ui/styles.css", resp.text)
+        self.assertIn("/ui/app.js", resp.text)
+
+    def test_login_without_tenant_slug_auto_resolves(self) -> None:
+        mgr_res = self._login("manager@bet-platform-1.local", "BetPlat1#2026", remember_me=True)
+        self.assertEqual(mgr_res["user"]["tenant_slug"], "plateforme-bet-1")
+        self.assertTrue(mgr_res["remember_me"])
+
+        admin_res = self._login("admin@bet-group.local", "AdminPass#2026")
+        self.assertIn(admin_res["user"]["tenant_slug"], {"plateforme-bet-1", "plateforme-bet-2"})
+
+    def test_sql_guardrails_block_unsafe_queries(self) -> None:
+        unsafe_queries = [
+            "DROP TABLE players",
+            "DELETE FROM players WHERE 1=1",
+            "UPDATE players SET total_stake_usd = 0",
+            "INSERT INTO players (player_ref) VALUES ('X')",
+            "SELECT * FROM users",
+            "SELECT * FROM revoked_tokens",
+            "SELECT * FROM player_profiles",
+            "SELECT COUNT(*) FROM players; DROP TABLE tenants",
+            "SELECT COUNT(*) FROM players -- comment",
+            "SELECT * FROM sqlite_master",
+        ]
+        for bad_sql in unsafe_queries:
+            with self.assertRaises(SqlSecurityError, msg=f"Devait bloquer : {bad_sql}"):
+                validate_and_scope_readonly_sql(bad_sql)
+
+        scoped = validate_and_scope_readonly_sql("SELECT COUNT(*) AS cnt FROM players")
+        self.assertIn("LIMIT 50", scoped)
+
+    def test_sql_isolation_between_tenants_and_real_answers(self) -> None:
+        loaded_1 = sync_tenant_player_profiles(self.db_url, "plateforme-bet-1", dataset_path=self.csv_path)
+        self.assertEqual(loaded_1, 120)
+
+        with get_connection(self.db_url) as conn:
+            t1 = conn.execute("SELECT id FROM tenants WHERE slug='plateforme-bet-1'").fetchone()["id"]
+            t2 = conn.execute("SELECT id FROM tenants WHERE slug='plateforme-bet-2'").fetchone()["id"]
+
+        _, rows_t1 = execute_readonly_query(self.db_url, t1, "SELECT COUNT(*) AS cnt FROM players")
+        _, rows_t2 = execute_readonly_query(self.db_url, t2, "SELECT COUNT(*) AS cnt FROM players")
+        self.assertEqual(rows_t1[0]["cnt"], 120)
+        self.assertEqual(rows_t2[0]["cnt"], 0)
+
+        ans_active = answer_open_question(
+            self.db_url,
+            "plateforme-bet-1",
+            "Combien de joueurs sont actifs et protégés RG ?",
+            language="fr",
+            settings=self.settings,
+            dataset_path_override=self.csv_path,
+        )
+        self.assertIn("120", ans_active["answer_text"])
+        self.assertEqual(len(ans_active["kpi_cards"]), 3)
+
+        ans_sports = answer_open_question(
+            self.db_url,
+            "plateforme-bet-1",
+            "Which sports did our players bet on the most?",
+            language="en",
+            settings=self.settings,
+            dataset_path_override=self.csv_path,
+        )
+        self.assertIn("Football", ans_sports["answer_text"])
+
+    def test_chat_analytics_campaign_dry_run_and_pack_zip(self) -> None:
+        login = self._login("manager@bet-platform-1.local", "BetPlat1#2026")
+        headers = {"Authorization": f"Bearer {login['access_token']}"}
+
+        # 1. Question analytique libre
+        r1 = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "Sur quels sports nos joueurs ont le plus misé ?", "language": "fr"},
+            headers=headers,
+        )
+        self.assertEqual(r1.status_code, 200, r1.text)
+        data1 = r1.json()
+        thread_id = data1["thread_id"]
+        self.assertEqual(data1["intent"], "analytics")
+        self.assertIsNone(data1["deliverables"])
+        self.assertTrue(data1["message"]["metrics"])
+
+        # 2. Demande de campagne dans le même thread (dry_run=True garanti)
+        r2 = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={
+                "message": "Prépare une campagne sur un match live",
+                "thread_id": thread_id,
+                "language": "fr",
+            },
+            headers=headers,
+        )
+        self.assertEqual(r2.status_code, 200, r2.text)
+        data2 = r2.json()
+        self.assertEqual(data2["thread_id"], thread_id)
+        deliv = data2["deliverables"]
+        self.assertIsNotNone(deliv)
+        self.assertIn("pack.zip", deliv["pack_zip_url"])
+
+        # 3. Vérifier le ZIP téléchargeable (4 pièces : PNG, PDF, Excel, SMS .txt)
+        zip_resp = self.client.get(deliv["pack_zip_url"], headers=headers)
+        self.assertEqual(zip_resp.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(zip_resp.content), "r") as zf:
+            names = zf.namelist()
+            self.assertEqual(len(names), 4, f"Fichiers ZIP inattendus : {names}")
+            self.assertIn("sms_campagne.txt", names)
+
+        # 4. Persistance du thread + isolation croisée vers Bet 2
+        detail = self.client.get(
+            f"/api/v1/workspace/plateforme-bet-1/chat/threads/{thread_id}",
+            headers=headers,
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(len(detail.json()["messages"]), 4)
+
+        forbidden = self.client.get(
+            "/api/v1/workspace/plateforme-bet-2/chat/threads",
+            headers=headers,
+        )
+        self.assertEqual(forbidden.status_code, 403)
+
+    def test_settings_update_logo_and_test_connection(self) -> None:
+        login = self._login("admin@bet-group.local", "AdminPass#2026")
+        headers = {"Authorization": f"Bearer {login['access_token']}"}
+
+        g1 = self.client.get("/api/v1/workspace/plateforme-bet-1/settings", headers=headers)
+        self.assertEqual(g1.status_code, 200)
+        self.assertGreaterEqual(len(g1.json()["allowed_tenants"]), 2)
+
+        upd = self.client.put(
+            "/api/v1/workspace/plateforme-bet-1/settings",
+            json={
+                "data_source_type": "csv",
+                "data_source_config": {"api_url": "https://api.example.com/players"},
+                "autonomous_enabled": True,
+                "schedule_frequency": "weekly",
+                "schedule_day": "Vendredi",
+                "schedule_time": "15:30",
+                "default_language": "fr",
+                "primary_color": "#1E3A8A",
+                "secondary_color": "#10B981",
+                "accent_color": "#DC2626",
+                "domain": "play.plateforme-c.com",
+                "payment_methods": ["EcoCash", "OneMoney"],
+                "odds_mode": "eco",
+            },
+            headers=headers,
+        )
+        self.assertEqual(upd.status_code, 200, upd.text)
+        body = upd.json()
+        self.assertEqual(body["brand_kit"]["domain"], "play.plateforme-c.com")
+        self.assertEqual(body["schedule"]["time"], "15:30")
+
+        tc = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/settings/test-connection",
+            headers=headers,
+        )
+        self.assertEqual(tc.status_code, 200)
+        self.assertTrue(tc.json()["connected"])
+
+        # Upload d'un mini PNG valide (1x1 transparent)
+        tiny_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+            b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        up_logo = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/settings/logo",
+            files={"file": ("logo.png", tiny_png, "image/png")},
+            headers=headers,
+        )
+        self.assertEqual(up_logo.status_code, 200, up_logo.text)
+
+        get_logo = self.client.get("/api/v1/workspace/plateforme-bet-1/settings/logo", headers=headers)
+        self.assertEqual(get_logo.status_code, 200)
+        self.assertEqual(get_logo.headers["content-type"], "image/png")
+
+        # Nettoyage du logo de test pour ne pas polluer le dépôt
+        uploaded_file = Path(__file__).resolve().parents[1] / "assets" / "brands" / "uploads" / "plateforme-bet-1_logo.png"
+        if uploaded_file.exists():
+            uploaded_file.unlink()
+
+
+if __name__ == "__main__":
+    unittest.main()

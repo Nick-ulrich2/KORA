@@ -1,0 +1,643 @@
+"""Outil Data Analyst SQL lecture seule strictement isolé par plateforme (Kora V3).
+
+Permet à l'agent Kora de répondre à N'IMPORTE QUELLE question imprévisible
+d'un marketeur (joueurs actifs, inactifs, sports favoris, Casino/Aviator, VIP,
+régions, appareils, risques de churn, matchs en direct…) à partir des vraies
+données SQL de la plateforme active — jamais de chiffres inventés.
+
+Sécurité SQL (verrouillée côté Python, jamais déléguée à l'IA) :
+1. Une seule requête `SELECT` autorisée (aucun `;` interne, aucun commentaire `--`/`/*`).
+2. Interdiction stricte de tout mot-clé d'écriture / DDL / administration.
+3. Interdiction stricte des tables brutes et sensibles (`users`, `tenants`,
+   `revoked_tokens`, `tenant_settings`, `email_schedules`, `player_profiles`, etc.).
+4. Seules 5 vues virtuelles pré-filtrées par `tenant_id` (`players`, `churn_scores`,
+   `events`, `matches_live`, `campaigns_history`) sont visibles dans la requête.
+5. `LIMIT 50` ajouté automatiquement s'il n'est pas déjà présent.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import pandas as pd
+from pydantic import BaseModel, Field
+
+from app.ai.client import generate_structured_output
+from app.core.config import Settings, get_settings
+from app.db.database import get_connection
+from app.services.churn_service import resolve_tenant_dataset_path
+from app.services.collector_service import CollectorError
+
+logger = logging.getLogger(__name__)
+
+# Vues virtuelles filtrées sur le seul tenant_id actif.
+ALLOWED_VIRTUAL_VIEWS = frozenset(
+    {"players", "churn_scores", "events", "matches_live", "campaigns_history"}
+)
+
+_FORBIDDEN_SQL_KEYWORDS = frozenset(
+    {
+        "insert",
+        "update",
+        "delete",
+        "drop",
+        "alter",
+        "create",
+        "replace",
+        "attach",
+        "detach",
+        "pragma",
+        "vacuum",
+        "grant",
+        "revoke",
+        "truncate",
+        "exec",
+        "execute",
+        "merge",
+        "copy",
+        "load_extension",
+    }
+)
+
+_FORBIDDEN_RAW_TABLES = frozenset(
+    {
+        "users",
+        "tenants",
+        "revoked_tokens",
+        "tenant_settings",
+        "email_schedules",
+        "chat_threads",
+        "chat_messages",
+        "agent_runs",
+        "agent_step_logs",
+        "scrape_jobs",
+        "model_registry",
+        "schema_migrations",
+        "sqlite_master",
+        "sqlite_schema",
+        "sqlite_temp_master",
+        "pg_catalog",
+        "information_schema",
+        "player_profiles",
+        "player_churn_scores",
+        "player_events",
+        "matches",
+        "odds_snapshots",
+        "campaigns",
+        "promotions",
+        "casino_games",
+    }
+)
+
+_TENANT_CTES_SQL = """WITH
+players AS (
+    SELECT
+        player_ref, age, gender, region, primary_device, subscription_tenure_months,
+        favourite_sport, preferred_bet_type, betting_profile, game_genre_preference,
+        avg_betting_odds, betting_win_rate, responsible_gambling_flag,
+        bets_placed_total, avg_bet_usd, total_stake_usd, total_gain_usd, total_ggr,
+        payment_method, payment_failures, days_since_last_activity,
+        gaming_sessions_per_week, loyalty_points, satisfaction_score, churn, casino_share_ratio
+    FROM player_profiles
+    WHERE tenant_id = ?
+),
+churn_scores AS (
+    SELECT
+        player_ref, persona, risk_level, churn_risk_pct, avg_bet_usd,
+        total_stake_usd, days_since_last_activity, payment_failures,
+        payment_method, responsible_gambling_flag, scored_at_utc
+    FROM player_churn_scores
+    WHERE tenant_id = ?
+),
+events AS (
+    SELECT
+        player_ref, event_type, vertical, amount_usd, payment_method,
+        event_status, event_at_utc
+    FROM player_events
+    WHERE tenant_id = ?
+),
+matches_live AS (
+    SELECT
+        m.external_match_id, m.competition, m.home_team, m.away_team,
+        m.kickoff_at_utc, m.match_status,
+        (
+            SELECT o.odd_1 FROM odds_snapshots o
+            WHERE o.match_id = m.id
+            ORDER BY o.captured_at_utc DESC LIMIT 1
+        ) AS odd_1,
+        (
+            SELECT o.odd_x FROM odds_snapshots o
+            WHERE o.match_id = m.id
+            ORDER BY o.captured_at_utc DESC LIMIT 1
+        ) AS odd_x,
+        (
+            SELECT o.odd_2 FROM odds_snapshots o
+            WHERE o.match_id = m.id
+            ORDER BY o.captured_at_utc DESC LIMIT 1
+        ) AS odd_2
+    FROM matches m
+    WHERE m.tenant_id = ?
+),
+campaigns_history AS (
+    SELECT id AS campaign_id, title, target_segment, sms_text, model_used, created_at_utc
+    FROM campaigns
+    WHERE tenant_id = ?
+)
+"""
+
+SCHEMA_GUIDE_FOR_LLM = """
+Tu as accès en LECTURE SEULE aux 5 vues virtuelles SQL déjà filtrées sur la plateforme active :
+1. `players` (profil complet des joueurs) :
+   player_ref, age, gender, region, primary_device, subscription_tenure_months,
+   favourite_sport, preferred_bet_type, betting_profile, game_genre_preference,
+   avg_betting_odds, betting_win_rate, responsible_gambling_flag (0=normal, 1=protégé RG),
+   bets_placed_total, avg_bet_usd, total_stake_usd, total_gain_usd, total_ggr,
+   payment_method, payment_failures, days_since_last_activity (jours depuis dernière activité : <=7 actif 7j, <=30 actif 30j, >60 inactif),
+   gaming_sessions_per_week, loyalty_points, satisfaction_score, churn (0/1), casino_share_ratio (0 à 1).
+2. `churn_scores` (prédictions ML anti-churn) :
+   player_ref, persona, risk_level ('Faible','Modéré','Critique'), churn_risk_pct,
+   avg_bet_usd, total_stake_usd, days_since_last_activity, payment_failures,
+   payment_method, responsible_gambling_flag (0/1), scored_at_utc.
+3. `events` (événements temps réel s'il y en a) :
+   player_ref, event_type, vertical, amount_usd, payment_method, event_status, event_at_utc.
+4. `matches_live` (matchs et cotes The Odds API) :
+   external_match_id, competition, home_team, away_team, kickoff_at_utc, match_status ('upcoming','live','finished'), odd_1, odd_x, odd_2.
+5. `campaigns_history` (campagnes déjà générées) :
+   campaign_id, title, target_segment, sms_text, model_used, created_at_utc.
+
+Règles strictes :
+- Une seule requête commençant par SELECT (jamais de WITH, INSERT, UPDATE, DELETE, DROP, ni de table brute).
+- Syntaxe compatible SQLite ET PostgreSQL (pas de syntaxe spécifique exotique).
+- Utilise des alias clairs en snake_case et arrondis avec ROUND(..., 2).
+- Ajoute LIMIT 20 (ou moins) pour les classements et listes.
+"""
+
+
+class SqlPlanDraft(BaseModel):
+    """Plan SQL généré par l'IA pour répondre à la question."""
+
+    sql_query: str = Field(..., min_length=6, max_length=1500)
+    explanation_goal: str = Field(default="", max_length=240)
+
+
+class KpiCard(BaseModel):
+    """Petite carte chiffre affichée dans la bulle de réponse du chat."""
+
+    label: str = Field(..., max_length=48)
+    value: str = Field(..., max_length=32)
+    sub: str = Field(default="", max_length=48)
+
+
+class AnalystAnswerDraft(BaseModel):
+    """Réponse finale claire et chiffrée rédigée à partir des vrais résultats SQL."""
+
+    answer_text: str = Field(..., min_length=5, max_length=1200)
+    kpi_cards: list[KpiCard] = Field(default_factory=list, max_length=3)
+
+
+class SqlSecurityError(ValueError):
+    """Levée dès qu'une requête SQL enfreint les garde-fous de sécurité."""
+
+
+def _strip_single_quoted_literals(sql_text: str) -> str:
+    """Remplace les chaînes entre apostrophes par des espaces pour l'analyse de tokens."""
+    return re.sub(r"'(?:''|[^'])*'", "''", sql_text)
+
+
+def validate_and_scope_readonly_sql(raw_sql: str) -> str:
+    """Valide une requête SELECT unique et retourne la version sécurisée avec LIMIT."""
+    if not raw_sql or not raw_sql.strip():
+        raise SqlSecurityError("Requête SQL vide.")
+
+    cleaned = raw_sql.strip()
+    if cleaned.endswith(";"):
+        cleaned = cleaned[:-1].strip()
+
+    if not cleaned:
+        raise SqlSecurityError("Requête SQL vide.")
+
+    if "--" in cleaned or "/*" in cleaned or "*/" in cleaned:
+        raise SqlSecurityError("Commentaires SQL interdits.")
+
+    without_strings = _strip_single_quoted_literals(cleaned)
+    if ";" in without_strings:
+        raise SqlSecurityError("Une seule requête SELECT est autorisée.")
+
+    if not re.match(r"^\s*select\b", without_strings, flags=re.IGNORECASE):
+        raise SqlSecurityError("Seules les requêtes SELECT sont autorisées.")
+
+    tokens = set(re.findall(r"\b[a-z_][a-z0-9_]*\b", without_strings.lower()))
+    forbidden_kw = sorted(tokens & _FORBIDDEN_SQL_KEYWORDS)
+    if forbidden_kw:
+        raise SqlSecurityError(f"Mot-clé SQL interdit : {forbidden_kw[0]}.")
+
+    forbidden_tbl = sorted(tokens & _FORBIDDEN_RAW_TABLES)
+    if forbidden_tbl:
+        raise SqlSecurityError(f"Accès à la table brute interdit : {forbidden_tbl[0]}.")
+
+    # Vérifie que toute table référencée après FROM ou JOIN appartient à la liste blanche.
+    referenced_sources = re.findall(
+        r"\b(?:from|join)\s+([a-z_][a-z0-9_\.]*)",
+        without_strings,
+        flags=re.IGNORECASE,
+    )
+    for source_name in referenced_sources:
+        normalized = source_name.lower().strip()
+        if normalized not in ALLOWED_VIRTUAL_VIEWS:
+            raise SqlSecurityError(
+                f"Source SQL non autorisée : '{source_name}'. "
+                f"Autorisées : {sorted(ALLOWED_VIRTUAL_VIEWS)}."
+            )
+
+    if not re.search(r"\blimit\s+\d+\b", without_strings, flags=re.IGNORECASE):
+        cleaned = f"{cleaned} LIMIT 50"
+
+    return cleaned
+
+
+def _safe_float(value: Any) -> float | None:
+    if value is None or pd.isna(value):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    if value is None or pd.isna(value):
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_str(value: Any) -> str | None:
+    if value is None or pd.isna(value):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def sync_tenant_player_profiles(
+    db_target: str | Path,
+    tenant_slug: str,
+    dataset_path: Path | None = None,
+    force: bool = False,
+) -> int:
+    """Remplit la table `player_profiles` depuis le CSV de la plateforme si elle est vide."""
+    clean_slug = tenant_slug.strip().lower()
+    with get_connection(db_target) as conn:
+        tenant = conn.execute(
+            "SELECT id, slug FROM tenants WHERE slug = ? AND is_active = 1",
+            (clean_slug,),
+        ).fetchone()
+        if tenant is None:
+            raise CollectorError(f"Plateforme introuvable : {tenant_slug}", status_code=404)
+        tenant_id = str(tenant["id"])
+
+        existing_count = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM player_profiles WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()["cnt"]
+        if existing_count > 0 and not force:
+            return int(existing_count)
+
+    resolved_path = dataset_path
+    if resolved_path is None:
+        try:
+            resolved_path = resolve_tenant_dataset_path(clean_slug)
+        except CollectorError:
+            return 0
+
+    if not resolved_path.exists():
+        return 0
+
+    df = pd.read_csv(resolved_path)
+    if df.empty:
+        return 0
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    rows_to_insert: list[tuple[Any, ...]] = []
+
+    for idx, row in df.iterrows():
+        player_ref = _safe_str(row.get("user_id")) or _safe_str(row.get("player_ref")) or f"P-{idx + 1}"
+        raw_rg = str(row.get("responsible_gambling_flag", "no")).strip().lower()
+        rg_flag = 1 if raw_rg in {"yes", "1", "true", "oui"} else 0
+        raw_churn = _safe_int(row.get("churn"), default=0)
+
+        rows_to_insert.append(
+            (
+                f"pf_{tenant_id[:8]}_{player_ref}",
+                tenant_id,
+                player_ref,
+                _safe_float(row.get("age")),
+                _safe_str(row.get("gender")),
+                _safe_str(row.get("region")),
+                _safe_str(row.get("primary_device")),
+                _safe_float(row.get("subscription_tenure_months")),
+                _safe_str(row.get("favourite_sport")),
+                _safe_str(row.get("preferred_bet_type")),
+                _safe_str(row.get("betting_profile")),
+                _safe_str(row.get("game_genre_preference")),
+                _safe_float(row.get("avg_betting_odds")),
+                _safe_float(row.get("betting_win_rate")),
+                rg_flag,
+                _safe_float(row.get("bets_placed_total")),
+                _safe_float(row.get("avg_bet_amount_eur") if "avg_bet_amount_eur" in df.columns else row.get("avg_bet_usd")),
+                _safe_float(row.get("total_stake_eur") if "total_stake_eur" in df.columns else row.get("total_stake_usd")),
+                _safe_float(row.get("total_gain_eur") if "total_gain_eur" in df.columns else row.get("total_gain_usd")),
+                _safe_float(row.get("total_ggr")),
+                _safe_str(row.get("payment_method")),
+                _safe_int(row.get("payment_failures"), default=0),
+                _safe_float(row.get("days_since_last_activity")),
+                _safe_float(row.get("gaming_sessions_per_week")),
+                _safe_float(row.get("loyalty_points")),
+                _safe_float(row.get("satisfaction_score")),
+                1 if raw_churn else 0,
+                _safe_float(row.get("casino_share_ratio")),
+                now_iso,
+            )
+        )
+
+    sql = """
+        INSERT INTO player_profiles (
+            id, tenant_id, player_ref, age, gender, region, primary_device,
+            subscription_tenure_months, favourite_sport, preferred_bet_type,
+            betting_profile, game_genre_preference, avg_betting_odds,
+            betting_win_rate, responsible_gambling_flag, bets_placed_total,
+            avg_bet_usd, total_stake_usd, total_gain_usd, total_ggr,
+            payment_method, payment_failures, days_since_last_activity,
+            gaming_sessions_per_week, loyalty_points, satisfaction_score,
+            churn, casino_share_ratio, synced_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (tenant_id, player_ref) DO UPDATE SET
+            days_since_last_activity = excluded.days_since_last_activity,
+            favourite_sport = excluded.favourite_sport,
+            game_genre_preference = excluded.game_genre_preference,
+            total_stake_usd = excluded.total_stake_usd,
+            total_gain_usd = excluded.total_gain_usd,
+            total_ggr = excluded.total_ggr,
+            responsible_gambling_flag = excluded.responsible_gambling_flag,
+            satisfaction_score = excluded.satisfaction_score,
+            payment_failures = excluded.payment_failures,
+            churn = excluded.churn,
+            synced_at_utc = excluded.synced_at_utc
+    """
+
+    # Dédupliquer sur player_ref pour éviter tout conflit dans le même batch.
+    deduped: dict[str, tuple[Any, ...]] = {}
+    for row_tuple in rows_to_insert:
+        deduped[str(row_tuple[2])] = row_tuple
+
+    with get_connection(db_target) as conn:
+        if force:
+            conn.execute("DELETE FROM player_profiles WHERE tenant_id = ?", (tenant_id,))
+        conn.executemany(sql, list(deduped.values()))
+        conn.commit()
+        final_count = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM player_profiles WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()["cnt"]
+
+    return int(final_count)
+
+
+def execute_readonly_query(
+    db_target: str | Path,
+    tenant_id: str,
+    raw_sql: str,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Valide puis exécute la requête SELECT dans le périmètre strict du tenant_id."""
+    scoped_select = validate_and_scope_readonly_sql(raw_sql)
+    full_sql = f"{_TENANT_CTES_SQL}{scoped_select}"
+    params = (tenant_id, tenant_id, tenant_id, tenant_id, tenant_id)
+
+    with get_connection(db_target) as conn:
+        rows = conn.execute(full_sql, params).fetchall()
+
+    result_rows = [dict(r) for r in rows]
+    return scoped_select, result_rows
+
+
+def _deterministic_sql_fallback(
+    db_target: str | Path,
+    tenant_id: str,
+    tenant_name: str,
+    question: str,
+    language: str,
+) -> dict[str, Any]:
+    """Répond avec de vrais chiffres SQL si Gemini est indisponible ou hors-ligne."""
+    q_low = (question or "").lower()
+    is_en = language == "en"
+
+    if any(w in q_low for w in ("match", "cote", "odd", "direct", "live", "fixture", "arsenal", "liverpool")):
+        sql = (
+            "SELECT competition, home_team, away_team, match_status, "
+            "odd_1, odd_x, odd_2 FROM matches_live "
+            "ORDER BY CASE WHEN match_status = 'live' THEN 0 ELSE 1 END, kickoff_at_utc ASC LIMIT 10"
+        )
+        scoped, rows = execute_readonly_query(db_target, tenant_id, sql)
+        live_n = sum(1 for r in rows if str(r.get("match_status") or "").lower() == "live")
+        if rows:
+            preview = ", ".join(f"{r['home_team']} vs {r['away_team']} ({r['match_status']})" for r in rows[:3])
+            text = (
+                f"Found {len(rows)} upcoming/live matches for {tenant_name} ({live_n} live): {preview}."
+                if is_en
+                else f"Voici {len(rows)} matchs trouvés pour {tenant_name} ({live_n} en direct) : {preview}."
+            )
+        else:
+            text = (
+                f"No cached matches yet for {tenant_name}. Sync The Odds API first."
+                if is_en
+                else f"Aucun match en cache pour {tenant_name}. Lancez d'abord une synchro The Odds API."
+            )
+        cards = [
+            KpiCard(label="Matches" if is_en else "Matchs", value=str(len(rows)), sub="Cache SQL"),
+            KpiCard(label="Live" if is_en else "En direct", value=str(live_n)),
+            KpiCard(label="Source", value="The Odds", sub="Mode Éco" if not is_en else "Eco Mode"),
+        ]
+        return {"answer_text": text, "kpi_cards": [c.model_dump() for c in cards], "sql_executed": scoped, "rows": rows}
+
+    if any(w in q_low for w in ("sport", "misé", "mise", "bet", "jeu", "game", "aviator", "casino", "crash")):
+        sql = (
+            "SELECT COALESCE(favourite_sport, 'N/A') AS sport, COUNT(*) AS players_count, "
+            "ROUND(SUM(COALESCE(total_stake_usd, 0)), 2) AS total_stake "
+            "FROM players GROUP BY favourite_sport ORDER BY total_stake DESC LIMIT 5"
+        )
+        scoped, rows = execute_readonly_query(db_target, tenant_id, sql)
+        total_stake = sum(float(r.get("total_stake") or 0) for r in rows) or 1.0
+        cards: list[KpiCard] = []
+        for r in rows[:3]:
+            pct = round((float(r.get("total_stake") or 0) / total_stake) * 100.0, 1)
+            cards.append(
+                KpiCard(
+                    label=str(r.get("sport") or "Sport"),
+                    value=f"{pct} %",
+                    sub=f"{int(r.get('players_count') or 0)} {'players' if is_en else 'joueurs'}",
+                )
+            )
+        top_line = ", ".join(f"{r['sport']} ({int(r['players_count'])})" for r in rows[:3])
+        text = (
+            f"Top wagered sports on {tenant_name} (real SQL data): {top_line}."
+            if is_en
+            else f"Voici les sports les plus misés sur {tenant_name} (chiffres SQL réels) : {top_line}."
+        )
+        return {"answer_text": text, "kpi_cards": [c.model_dump() for c in cards], "sql_executed": scoped, "rows": rows}
+
+    if any(w in q_low for w in ("actif", "active", "inactif", "inactive", "dormant", "rg", "protég", "risque", "risk", "churn")):
+        sql = (
+            "SELECT COUNT(*) AS total_players, "
+            "SUM(CASE WHEN days_since_last_activity <= 30 THEN 1 ELSE 0 END) AS active_30d, "
+            "SUM(CASE WHEN days_since_last_activity > 60 THEN 1 ELSE 0 END) AS inactive_60d, "
+            "SUM(CASE WHEN responsible_gambling_flag = 1 THEN 1 ELSE 0 END) AS rg_protected "
+            "FROM players"
+        )
+        scoped, rows = execute_readonly_query(db_target, tenant_id, sql)
+        r = rows[0] if rows else {}
+        total_p = _safe_int(r.get("total_players"))
+        active_30 = _safe_int(r.get("active_30d"))
+        inactive_60 = _safe_int(r.get("inactive_60d"))
+        rg_p = _safe_int(r.get("rg_protected"))
+        text = (
+            f"For {tenant_name}: {total_p} players total — {active_30} active (≤30 days), {inactive_60} inactive (>60 days), and {rg_p} RG protected."
+            if is_en
+            else f"Sur {tenant_name} : {total_p} joueurs au total — {active_30} actifs (≤30 jours), {inactive_60} inactifs (>60 jours), et {rg_p} protégés RG."
+        )
+        cards = [
+            KpiCard(label="Active ≤30d" if is_en else "Actifs ≤30j", value=str(active_30)),
+            KpiCard(label="Inactive >60d" if is_en else "Inactifs >60j", value=str(inactive_60)),
+            KpiCard(label="RG Protected" if is_en else "Protégés RG", value=str(rg_p), sub=f"/{total_p}"),
+        ]
+        return {"answer_text": text, "kpi_cards": [c.model_dump() for c in cards], "sql_executed": scoped, "rows": rows}
+
+    # Bilan global par défaut (vrais chiffres joueurs + churn + RG).
+    sql = (
+        "SELECT COUNT(*) AS total_players, "
+        "SUM(CASE WHEN days_since_last_activity <= 30 THEN 1 ELSE 0 END) AS active_30d, "
+        "SUM(CASE WHEN responsible_gambling_flag = 1 THEN 1 ELSE 0 END) AS rg_protected, "
+        "ROUND(AVG(COALESCE(avg_bet_usd, 0)), 2) AS avg_bet, "
+        "ROUND(SUM(COALESCE(total_stake_usd, 0)), 2) AS total_stake "
+        "FROM players"
+    )
+    scoped, rows = execute_readonly_query(db_target, tenant_id, sql)
+    r = rows[0] if rows else {}
+    total_p = _safe_int(r.get("total_players"))
+    active_30 = _safe_int(r.get("active_30d"))
+    rg_p = _safe_int(r.get("rg_protected"))
+    avg_b = float(r.get("avg_bet") or 0.0)
+    text = (
+        f"Overview for {tenant_name}: {total_p} players ({active_30} active in the last 30 days, {rg_p} RG protected, average bet {avg_b:.2f})."
+        if is_en
+        else f"Aperçu réel pour {tenant_name} : {total_p} joueurs ({active_30} actifs ces 30 derniers jours, {rg_p} protégés RG, mise moyenne {avg_b:.2f})."
+    )
+    cards = [
+        KpiCard(label="Players" if is_en else "Joueurs", value=str(total_p)),
+        KpiCard(label="Active ≤30d" if is_en else "Actifs ≤30j", value=str(active_30)),
+        KpiCard(label="RG Excluded" if is_en else "Exclus RG", value=str(rg_p)),
+    ]
+    return {"answer_text": text, "kpi_cards": [c.model_dump() for c in cards], "sql_executed": scoped, "rows": rows}
+
+
+def answer_open_question(
+    db_target: str | Path,
+    tenant_slug: str,
+    question: str,
+    language: str = "fr",
+    settings: Settings | None = None,
+    dataset_path_override: Path | None = None,
+    llm_fn: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Répond à toute question libre en utilisant des requêtes SQL lecture seule isolées."""
+    clean_slug = tenant_slug.strip().lower()
+    active_settings = settings or get_settings()
+
+    with get_connection(db_target) as conn:
+        tenant = conn.execute(
+            "SELECT id, slug, name FROM tenants WHERE slug = ? AND is_active = 1",
+            (clean_slug,),
+        ).fetchone()
+        if tenant is None:
+            raise CollectorError(f"Plateforme introuvable : {tenant_slug}", status_code=404)
+        tenant_id = str(tenant["id"])
+        tenant_name = str(tenant["name"])
+
+    # Garantit que la table player_profiles est chargée si un dataset existe.
+    sync_tenant_player_profiles(db_target, clean_slug, dataset_path=dataset_path_override)
+
+    effective_llm = llm_fn or generate_structured_output
+    use_live_llm = llm_fn is not None or bool(active_settings.gemini_api_key)
+
+    if not use_live_llm:
+        return _deterministic_sql_fallback(db_target, tenant_id, tenant_name, question, language)
+
+    # Étape 1 : demander à Gemini de produire une requête SELECT sécurisée.
+    try:
+        sql_plan, _model_sql = effective_llm(
+            user_prompt=(
+                f"Plateforme active : {tenant_name}\n"
+                f"Question du marketeur : {question}\n"
+                "Produis une requête SELECT exacte pour répondre à cette question."
+            ),
+            system_prompt=(
+                "Tu es un Data Analyst SQL expert et rigoureux. "
+                "Tu n'écris QUE des requêtes SELECT strictement valides sur les 5 vues virtuelles.\n"
+                + SCHEMA_GUIDE_FOR_LLM
+            ),
+            response_schema=SqlPlanDraft,
+            temperature=0.0,
+            use_prod_fallback=True,
+            settings=active_settings,
+        )
+        scoped_sql, rows = execute_readonly_query(db_target, tenant_id, sql_plan.sql_query)
+    except Exception as exc:
+        logger.warning("Analyst SQL fallback déterministe (%s)", exc)
+        return _deterministic_sql_fallback(db_target, tenant_id, tenant_name, question, language)
+
+    # Étape 2 : reformuler les vrais chiffres SQL en réponse claire FR ou EN.
+    try:
+        lang_label = "anglais simple et clair" if language == "en" else "français simple et clair"
+        preview_rows = rows[:20]
+        draft, model_used = effective_llm(
+            user_prompt=(
+                f"Plateforme : {tenant_name}\n"
+                f"Question : {question}\n"
+                f"Requête exécutée : {scoped_sql}\n"
+                f"Résultats réels SQL ({len(rows)} lignes) : {preview_rows}\n"
+                f"Rédige la réponse en {lang_label}. N'invente AUCUN chiffre absent des résultats."
+            ),
+            system_prompt=(
+                "Tu es Kora, l'assistant marketing et data analyst pour plateformes de paris sportifs. "
+                "Sois bref, clair, orienté action, avec des chiffres 100% fidèles au résultat SQL. "
+                "Ajoute jusqu'à 3 cartes KPI compactes."
+            ),
+            response_schema=AnalystAnswerDraft,
+            temperature=0.1,
+            use_prod_fallback=True,
+            settings=active_settings,
+        )
+        return {
+            "answer_text": draft.answer_text,
+            "kpi_cards": [c.model_dump() for c in draft.kpi_cards[:3]],
+            "sql_executed": scoped_sql,
+            "rows": rows[:20],
+            "model_used": model_used,
+        }
+    except Exception as exc:
+        logger.warning("Reformulation Analyst fallback (%s)", exc)
+        return {
+            "answer_text": (
+                f"Query returned {len(rows)} result(s) for {tenant_name}."
+                if language == "en"
+                else f"La requête a retourné {len(rows)} résultat(s) réel(s) pour {tenant_name}."
+            ),
+            "kpi_cards": [KpiCard(label="Results" if language == "en" else "Résultats", value=str(len(rows))).model_dump()],
+            "sql_executed": scoped_sql,
+            "rows": rows[:20],
+        }

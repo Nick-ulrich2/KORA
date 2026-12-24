@@ -26,18 +26,21 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.agent.supervisor import run_autonomous_sweep
-from app.core.config import Settings, get_settings, normalize_database_url
+from app.core.config import PROJECT_ROOT, Settings, get_settings, normalize_database_url
 from app.db.database import init_database
 from app.routers.agent import build_agent_router
 from app.routers.auth import build_auth_router
 from app.routers.campaigns import build_campaigns_router
+from app.routers.chat import build_chat_router
 from app.routers.churn import build_churn_router
 from app.routers.deps import AppRuntime
 from app.routers.emails import build_emails_router
 from app.routers.market import build_market_router
+from app.routers.settings import build_settings_router
 from app.routers.tenants import build_tenants_router
 from app.services.auth_service import AuthError, seed_default_users
 from app.services.collector_service import CollectorError
@@ -203,18 +206,29 @@ def create_app(
         exports_dir_override=exports_dir_override,
     )
 
-    # Branchement des 6 routeurs métiers (chaque fichier gère une page ou un domaine précis).
+    # Branchement des routeurs métiers (chaque fichier gère une page ou un domaine précis).
     router_builders = (
         build_tenants_router,    # Santé serveur & création/liste des plateformes (/login, /platforms)
         build_auth_router,       # Connexion, profil, déconnexion (/login)
         build_market_router,     # Matchs, scores et cotes The Odds API (/matches)
         build_churn_router,      # Import CSV, ML anti-churn et listes joueurs (/dashboard)
-        build_campaigns_router,  # Campagnes IA Gemini, SMS, PDF et Excel (/campaigns)
+        build_campaigns_router,  # Campagnes IA Gemini, SMS, PDF, Excel et Pack ZIP (/campaigns)
         build_emails_router,     # Planification et envoi d'e-mails (/emails)
         build_agent_router,      # Orchestrateur Agent Autonome V3 (/agent/*)
+        build_chat_router,       # Chat web libre Kora V3 + Data Analyst SQL (/chat/*)
+        build_settings_router,   # Réglages plateforme 2×2 (/settings*)
     )
     for build_router in router_builders:
         fastapi_instance.include_router(build_router(app_runtime))
+
+    # Interface web légère Kora V3 servie directement sur http://127.0.0.1:8000/
+    ui_dir = PROJECT_ROOT / "app" / "ui"
+    if ui_dir.exists():
+        fastapi_instance.mount("/ui", StaticFiles(directory=str(ui_dir)), name="ui")
+
+        @fastapi_instance.get("/", include_in_schema=False)
+        def serve_kora_ui():
+            return FileResponse(str(ui_dir / "index.html"))
 
     return fastapi_instance
 

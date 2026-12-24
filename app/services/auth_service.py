@@ -137,26 +137,40 @@ def authenticate_user(
     settings: Settings,
     client_key: str = "local",
 ) -> TokenResponse:
-    """Vérifie la plateforme choisie, le rate-limit, les identifiants et retourne un TokenResponse."""
+    """Vérifie le rate-limit, les identifiants et la plateforme (auto-détectée si absente)."""
     rate_key = f"{client_key}:{login_req.email}"
     LOGIN_RATE_LIMITER.check(rate_key)
 
     with get_connection(db_target) as conn:
-        tenant = conn.execute(
-            "SELECT * FROM tenants WHERE slug = ? AND is_active = 1",
-            (login_req.tenant_slug,),
-        ).fetchone()
-        if tenant is None:
-            raise AuthError(f"Plateforme inconnue : {login_req.tenant_slug}", status_code=404)
-
         user = conn.execute(
             "SELECT * FROM users WHERE email = ? AND is_active = 1",
             (login_req.email,),
         ).fetchone()
 
-    if user is None or not verify_password(login_req.password, user["password_hash"]):
-        LOGIN_RATE_LIMITER.record_failure(rate_key)
-        raise AuthError("Email ou mot de passe incorrect.", status_code=401)
+        if user is None or not verify_password(login_req.password, user["password_hash"]):
+            LOGIN_RATE_LIMITER.record_failure(rate_key)
+            raise AuthError("Email ou mot de passe incorrect.", status_code=401)
+
+        if login_req.tenant_slug:
+            tenant = conn.execute(
+                "SELECT * FROM tenants WHERE slug = ? AND is_active = 1",
+                (login_req.tenant_slug,),
+            ).fetchone()
+            if tenant is None:
+                raise AuthError(f"Plateforme inconnue : {login_req.tenant_slug}", status_code=404)
+        elif user["role"] == "group_admin":
+            tenant = conn.execute(
+                "SELECT * FROM tenants WHERE is_active = 1 ORDER BY slug LIMIT 1"
+            ).fetchone()
+            if tenant is None:
+                raise AuthError("Aucune plateforme active disponible.", status_code=404)
+        else:
+            tenant = conn.execute(
+                "SELECT * FROM tenants WHERE id = ? AND is_active = 1",
+                (user["tenant_id"],),
+            ).fetchone()
+            if tenant is None:
+                raise AuthError("Plateforme rattachée introuvable ou inactive.", status_code=404)
 
     if user["role"] != "group_admin" and user["tenant_id"] != tenant["id"]:
         LOGIN_RATE_LIMITER.record_failure(rate_key)

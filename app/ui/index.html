@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kora V3 — Assistant Marketing IA</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='Arial,sans-serif' font-weight='900' font-size='20' fill='%23DC2626'%3ER%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <!-- ÉCRAN 1 : CONNEXION -->
+  <div id="view-auth" class="auth-screen hidden">
+    <div class="auth-topbar">
+      <button type="button" class="ctrl-pill" id="auth-lang-btn" title="Langue">
+        <span class="lang-fr">FR</span><span class="sep">/</span><span class="lang-en">EN</span>
+      </button>
+      <button type="button" class="ctrl-pill" id="auth-theme-btn">
+        <span class="theme-icon"></span>
+        <span data-i18n="toggle_theme_label">Mode sombre</span>
+      </button>
+    </div>
+
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="kora-wordmark lg">KO<span class="kora-r">R</span>A</div>
+        <h1 data-i18n="auth_title">Connexion à Kora</h1>
+        <p data-i18n="auth_subtitle">Espace multi-plateformes sécurisé</p>
+      </div>
+
+      <form id="login-form" autocomplete="on">
+        <div class="field">
+          <label for="login-email" data-i18n="email_label">Adresse e-mail</label>
+          <input id="login-email" type="email" required placeholder="manager@bet-platform-1.local" autocomplete="username" />
+        </div>
+
+        <div class="field">
+          <label for="login-password" data-i18n="password_label">Mot de passe</label>
+          <div class="input-with-icon">
+            <input id="login-password" type="password" required placeholder="••••••••••••" autocomplete="current-password" />
+            <button type="button" class="icon-btn" id="toggle-pw-btn" aria-label="Afficher le mot de passe">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="forgot-row">
+          <button type="button" class="link-btn" id="forgot-pw-btn" data-i18n="forgot_password">Mot de passe oublié ?</button>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="login-remember" type="checkbox" checked />
+          <span data-i18n="remember_me">Se souvenir de moi</span>
+        </label>
+
+        <div id="login-error" class="form-error hidden"></div>
+
+        <button type="submit" class="btn-primary full" id="login-submit-btn" data-i18n="sign_in">Se connecter</button>
+      </form>
+
+      <div class="auth-footer-note">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span data-i18n="auth_security_note">Accès sécurisé et isolé par plateforme</span>
+      </div>
+    </div>
+
+    <div class="auth-version">Kora V3 · Assistant Marketing IA</div>
+  </div>
+
+  <!-- APPLICATION PRINCIPALE (SIDEBAR + CHAT OU RÉGLAGES) -->
+  <div id="view-app" class="app-shell hidden">
+    <aside class="sidebar" id="sidebar">
+      <div class="sb-top">
+        <div class="sb-brand-row">
+          <div class="kora-wordmark sm">KO<span class="kora-r">R</span>A</div>
+          <span class="v3-chip">V3</span>
+        </div>
+
+        <div class="tenant-box">
+          <div class="tenant-current">
+            <span class="dot-green" id="tenant-dot"></span>
+            <select id="tenant-select" aria-label="Plateforme active"></select>
+          </div>
+          <div class="tenant-sub" id="tenant-sub">—</div>
+        </div>
+
+        <div class="status-pill" id="agent-status-pill">
+          <span class="dot-green"></span>
+          <span id="agent-status-text" data-i18n="agent_active">Agent actif</span>
+        </div>
+
+        <button type="button" class="new-chat-btn" id="new-chat-btn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span data-i18n="new_chat">Nouvelle discussion</span>
+        </button>
+      </div>
+
+      <div class="sb-threads-wrap">
+        <div class="sb-section-label" data-i18n="recent_threads">DISCUSSIONS RÉCENTES</div>
+        <div id="threads-list" class="threads-list"></div>
+      </div>
+
+      <div class="sb-bottom">
+        <button type="button" class="nav-btn" id="nav-chat-btn">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span data-i18n="nav_chat">Assistant Chat</span>
+        </button>
+        <button type="button" class="nav-btn" id="nav-settings-btn">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span data-i18n="nav_settings">Réglages</span>
+        </button>
+
+        <div class="sb-utils">
+          <button type="button" class="util-pill" id="app-lang-btn">
+            <span class="lang-fr">FR</span><span class="sep">/</span><span class="lang-en">EN</span>
+          </button>
+          <button type="button" class="util-pill" id="app-theme-btn">
+            <span class="theme-icon"></span>
+            <span data-i18n="toggle_theme_short">Sombre</span>
+          </button>
+        </div>
+
+        <button type="button" class="logout-btn" id="logout-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          <span data-i18n="logout">Déconnexion</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ÉCRAN 2 : WORKSPACE CHAT + LIVRABLES -->
+    <div id="view-chat" class="chat-workspace">
+      <main class="chat-col">
+        <header class="chat-header">
+          <div class="chat-header-title">
+            <span class="dot-green"></span>
+            <span id="chat-header-label">Kora V3</span>
+          </div>
+          <span class="mode-badge" data-i18n="readonly_sql_badge">Mode Libre · Lecture seule SQL</span>
+        </header>
+
+        <div id="chat-messages" class="chat-messages"></div>
+
+        <div class="composer-zone">
+          <div class="quick-chips">
+            <button type="button" class="q-chip" data-prompt-key="chip_campaign" data-i18n="chip_campaign">Lancer campagne</button>
+            <button type="button" class="q-chip" data-prompt-key="chip_live" data-i18n="chip_live">Matchs en direct</button>
+            <button type="button" class="q-chip" data-prompt-key="chip_active" data-i18n="chip_active">Joueurs actifs</button>
+            <button type="button" class="q-chip" data-prompt-key="chip_sports" data-i18n="chip_sports">Top sports misés</button>
+          </div>
+
+          <form id="chat-form" class="composer-bar">
+            <input id="chat-input" type="text" autocomplete="off" data-i18n-placeholder="chat_placeholder" placeholder="Parler à Kora..." />
+            <button type="submit" class="send-btn" id="chat-send-btn" aria-label="Envoyer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+            </button>
+          </form>
+        </div>
+      </main>
+
+      <section class="right-pane">
+        <div class="tabs-bar">
+          <button type="button" class="tab-btn active" data-tab="poster" data-i18n="tab_poster">Affiche</button>
+          <button type="button" class="tab-btn" data-tab="sms" data-i18n="tab_sms">SMS</button>
+          <button type="button" class="tab-btn" data-tab="files" data-i18n="tab_files">PDF & Excel</button>
+        </div>
+
+        <div id="deliverables-empty" class="deliverables-empty">
+          <div class="empty-icon">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+          </div>
+          <h3 data-i18n="empty_pack_title">Aucun pack affiché</h3>
+          <p data-i18n="empty_pack_desc">Demandez une campagne dans le chat pour voir l'affiche, le SMS, le PDF et l'Excel ici.</p>
+        </div>
+
+        <div id="deliverables-content" class="deliverables-content hidden">
+          <!-- Onglet Affiche -->
+          <div class="tab-panel" id="panel-poster">
+            <div class="poster-preview-box">
+              <img id="poster-img" src="" alt="Affiche campagne" />
+            </div>
+            <div class="poster-meta" id="poster-meta-title">—</div>
+          </div>
+
+          <!-- Onglet SMS -->
+          <div class="tab-panel hidden" id="panel-sms">
+            <div class="sms-editor-card">
+              <label for="sms-textarea" data-i18n="sms_editable_label">SMS modifiable</label>
+              <textarea id="sms-textarea" rows="7"></textarea>
+              <div class="sms-stats-row">
+                <span id="sms-char-count">0 car.</span>
+                <div class="sms-btns">
+                  <button type="button" class="btn-outline sm" id="sms-copy-btn" data-i18n="copy">Copier</button>
+                  <button type="button" class="btn-primary sm" id="sms-save-btn" data-i18n="save">Enregistrer</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Onglet PDF & Excel -->
+          <div class="tab-panel hidden" id="panel-files">
+            <div class="file-card">
+              <div>
+                <div class="file-title" data-i18n="pdf_title">Cahier des charges PDF</div>
+                <div class="file-sub" data-i18n="pdf_sub">Plan d'action complet prêt à partager</div>
+              </div>
+              <a class="btn-outline sm" id="download-pdf-link" href="#" download data-i18n="download">Télécharger</a>
+            </div>
+            <div class="file-card">
+              <div>
+                <div class="file-title" data-i18n="excel_title">Cibles joueurs Excel</div>
+                <div class="file-sub" id="excel-targets-count">0 joueurs (RG exclus)</div>
+              </div>
+              <a class="btn-outline sm" id="download-excel-link" href="#" download data-i18n="download">Télécharger</a>
+            </div>
+            <div class="file-card">
+              <div>
+                <div class="file-title" data-i18n="poster_title">Affiche HD PNG</div>
+                <div class="file-sub" data-i18n="poster_sub">Marque blanche plateforme</div>
+              </div>
+              <a class="btn-outline sm" id="download-poster-link" href="#" download data-i18n="download">Télécharger</a>
+            </div>
+          </div>
+
+          <!-- Résumé SMS visible sous l'affiche -->
+          <div class="sms-mini-card" id="sms-mini-card">
+            <div class="sms-mini-head">
+              <span data-i18n="sms_editable_label">SMS modifiable</span>
+              <button type="button" class="icon-btn" id="open-sms-tab-btn" title="Modifier">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </button>
+            </div>
+            <div class="sms-mini-text" id="sms-mini-text">—</div>
+          </div>
+
+          <div class="deliverables-actions">
+            <a class="btn-outline" id="pack-zip-link" href="#" download>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="download_pack">Télécharger le pack</span>
+            </a>
+            <button type="button" class="btn-primary" id="send-pack-email-btn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+              <span data-i18n="receive_by_email">Recevoir par e-mail</span>
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ÉCRAN 3 : RÉGLAGES · PLATEFORME (GRILLE 2x2) -->
+    <main id="view-settings" class="settings-screen hidden">
+      <div class="settings-header">
+        <div>
+          <h1 id="settings-title">Réglages</h1>
+          <p id="settings-subtitle" data-i18n="settings_saved_hint">Toutes les modifications sont enregistrées par plateforme</p>
+        </div>
+        <button type="button" class="btn-primary" id="save-settings-btn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+          <span data-i18n="save">Enregistrer</span>
+        </button>
+      </div>
+
+      <div class="settings-grid">
+        <!-- Carte 1 : Source de données joueurs -->
+        <div class="s-card">
+          <h2 data-i18n="card_data_source">Source de données joueurs</h2>
+          <div class="seg-tabs" id="source-tabs">
+            <button type="button" class="seg-tab" data-source="api_rest">API REST</button>
+            <button type="button" class="seg-tab" data-source="sql_readonly" data-i18n="src_sql">SQL lecture seule</button>
+            <button type="button" class="seg-tab" data-source="webhook">Webhook</button>
+            <button type="button" class="seg-tab" data-source="csv">CSV</button>
+          </div>
+
+          <div id="src-fields-api_rest" class="src-panel">
+            <div class="field">
+              <label for="ds-api-url" data-i18n="api_url_label">URL de l'API</label>
+              <input id="ds-api-url" type="url" placeholder="https://api.plateformec.com/v1/players/habits" />
+            </div>
+            <div class="field">
+              <label for="ds-api-token" data-i18n="api_token_label">Clé API / Token</label>
+              <input id="ds-api-token" type="password" placeholder="••••••••••••" />
+            </div>
+          </div>
+
+          <div id="src-fields-sql_readonly" class="src-panel hidden">
+            <div class="field">
+              <label for="ds-sql-url" data-i18n="sql_url_label">Chaîne SQL lecture seule</label>
+              <input id="ds-sql-url" type="text" placeholder="postgresql://readonly:***@host:5432/db" />
+            </div>
+            <div class="field">
+              <label for="ds-sql-view" data-i18n="sql_view_label">Vue SQL</label>
+              <input id="ds-sql-view" type="text" placeholder="v_kora_players_daily" />
+            </div>
+          </div>
+
+          <div id="src-fields-webhook" class="src-panel hidden">
+            <div class="field">
+              <label data-i18n="webhook_url_label">Point de réception Webhook</label>
+              <input id="ds-webhook-url" type="text" readonly />
+            </div>
+            <p class="helper-text" data-i18n="webhook_helper">Envoyez un appel HTTP POST JSON à chaque pari, dépôt ou connexion.</p>
+          </div>
+
+          <div id="src-fields-csv" class="src-panel hidden">
+            <p class="helper-text" id="csv-loaded-info">0 joueurs chargés</p>
+            <label class="dropzone sm">
+              <input type="file" id="csv-upload-input" accept=".csv" hidden />
+              <span data-i18n="import_csv_btn">Importer un fichier CSV joueurs</span>
+            </label>
+          </div>
+
+          <div class="test-row">
+            <button type="button" class="btn-outline sm" id="test-source-btn" data-i18n="test_connection">Tester la connexion</button>
+            <span class="conn-pill hidden" id="test-source-status"></span>
+          </div>
+        </div>
+
+        <!-- Carte 2 : Planification & E-mails -->
+        <div class="s-card">
+          <h2 data-i18n="card_schedule">Planification & E-mails</h2>
+          <div class="toggle-row">
+            <span class="t-label" data-i18n="autonomous_agent">Agent autonome</span>
+            <label class="switch-wrap">
+              <input type="checkbox" id="set-autonomous" />
+              <span class="switch-slider"></span>
+              <span id="set-autonomous-label" data-i18n="enabled">Activé</span>
+            </label>
+          </div>
+
+          <div class="field">
+            <label data-i18n="email_recipients">Destinataires e-mail</label>
+            <div class="chips-list" id="email-chips-list"></div>
+            <div class="inline-add">
+              <input id="add-email-input" type="email" placeholder="marketing@plateforme.com" />
+              <button type="button" class="btn-outline sm" id="add-email-btn" data-i18n="add">Ajouter</button>
+            </div>
+          </div>
+
+          <div class="two-cols">
+            <div class="field">
+              <label for="set-frequency" data-i18n="frequency_label">Cadence</label>
+              <select id="set-frequency">
+                <option value="daily" data-i18n="freq_daily">Quotidien</option>
+                <option value="weekly" data-i18n="freq_weekly">Hebdomadaire</option>
+                <option value="monthly" data-i18n="freq_monthly">Mensuel</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="set-day" data-i18n="day_label">Jour</label>
+              <input id="set-day" type="text" placeholder="Vendredi" />
+            </div>
+            <div class="field">
+              <label for="set-time" data-i18n="time_label">Heure</label>
+              <input id="set-time" type="text" placeholder="14:00" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="set-default-lang" data-i18n="default_lang_label">Langue par défaut</label>
+            <select id="set-default-lang">
+              <option value="fr">Français</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Carte 3 : Kit Marque Blanche -->
+        <div class="s-card">
+          <h2 data-i18n="card_brand_kit">Kit Marque Blanche</h2>
+          <label class="dropzone" id="logo-dropzone">
+            <input type="file" id="logo-upload-input" accept="image/png,image/jpeg,image/webp" hidden />
+            <img id="brand-logo-preview" class="logo-preview hidden" alt="Logo marque" />
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span id="logo-dropzone-label" data-i18n="upload_logo">Importer le logo de la plateforme</span>
+          </label>
+
+          <div class="field">
+            <label data-i18n="brand_colors">Couleurs de la marque</label>
+            <div class="colors-row">
+              <label class="color-card">
+                <input type="color" id="set-color-primary" value="#1E3A8A" />
+                <div>
+                  <span class="c-name" data-i18n="color_primary">Primaire</span>
+                  <span class="c-hex" id="hex-primary">#1E3A8A</span>
+                </div>
+              </label>
+              <label class="color-card">
+                <input type="color" id="set-color-secondary" value="#10B981" />
+                <div>
+                  <span class="c-name" data-i18n="color_secondary">Secondaire</span>
+                  <span class="c-hex" id="hex-secondary">#10B981</span>
+                </div>
+              </label>
+              <label class="color-card">
+                <input type="color" id="set-color-accent" value="#DC2626" />
+                <div>
+                  <span class="c-name" data-i18n="color_accent">Accent</span>
+                  <span class="c-hex" id="hex-accent">#DC2626</span>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="set-domain" data-i18n="domain_label">Domaine commercial</label>
+            <input id="set-domain" type="text" placeholder="play.plateforme.com" />
+          </div>
+
+          <div class="field">
+            <label for="set-payments" data-i18n="payments_label">Moyens de paiement (séparés par des virgules)</label>
+            <input id="set-payments" type="text" placeholder="EcoCash, OneMoney, Mobile Money" />
+          </div>
+        </div>
+
+        <!-- Carte 4 : Budget API The Odds -->
+        <div class="s-card">
+          <h2 data-i18n="card_odds_budget">Budget API The Odds</h2>
+          <label class="radio-card">
+            <input type="radio" name="odds_mode" value="eco" checked />
+            <div>
+              <div class="r-title" data-i18n="odds_eco_title">Mode Éco (Direct + Cache SQL)</div>
+              <div class="r-sub" data-i18n="odds_eco_sub">Zéro crédit consommé lorsque le cache est récent.</div>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="odds_mode" value="full" />
+            <div>
+              <div class="r-title" data-i18n="odds_full_title">Mode Complet (Toutes compétitions)</div>
+              <div class="r-sub" data-i18n="odds_full_sub">Synchronise toutes les ligues actives (consomme plus de crédits).</div>
+            </div>
+          </label>
+
+          <div class="quota-box">
+            <div class="quota-head">
+              <span id="odds-cached-label">—</span>
+              <span id="odds-key-status">—</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="odds-progress-fill" style="width: 72%;"></div></div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- MODALE MOT DE PASSE OUBLIÉ -->
+  <div id="forgot-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3 data-i18n="forgot_modal_title">Mot de passe oublié ?</h3>
+      <p data-i18n="forgot_modal_desc">Contactez l'administrateur groupe pour réinitialiser votre accès sécurisé.</p>
+      <button type="button" class="btn-primary full" id="forgot-close-btn" data-i18n="close">Fermer</button>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/ui/i18n.js"></script>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

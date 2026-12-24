@@ -7,6 +7,8 @@ data/*.db-*
 data/uploads/
 data/exports/
 data/cache/
+data/seeds/
+assets/brands/uploads/
 models/*.joblib
 models/*.pkl
 *.log

@@ -4,17 +4,20 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class LoginRequest(BaseModel):
-    """Données envoyées au login : d'abord la plateforme, puis email et mot de passe."""
+    """Données envoyées au login : email, mot de passe, et plateforme optionnelle."""
 
-    tenant_slug: str = Field(min_length=2, max_length=40)
+    tenant_slug: str | None = Field(default=None, min_length=2, max_length=40)
     email: str = Field(min_length=5, max_length=120)
     password: str = Field(min_length=4, max_length=128)
     remember_me: bool = False
 
     @field_validator("tenant_slug")
     @classmethod
-    def _clean_slug(cls, value: str) -> str:
-        return value.strip().lower()
+    def _clean_slug(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip().lower()
+        return clean or None
 
     @field_validator("email")
     @classmethod
