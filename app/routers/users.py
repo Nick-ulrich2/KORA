@@ -68,6 +68,12 @@ class AdminUserStatusUpdate(BaseModel):
     is_active: bool
 
 
+class AdminUserPasswordReset(BaseModel):
+    """Permet à l'administrateur de réinitialiser le mot de passe d'un utilisateur."""
+
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
 def _require_group_admin(
     app_runtime: AppRuntime,
     authorization: str | None,
@@ -264,6 +270,32 @@ def build_users_router(app_runtime: AppRuntime) -> APIRouter:
             conn.commit()
 
         return {"id": user_id, "is_active": payload.is_active}
+
+    @router.patch("/users/{user_id}/password")
+    def reset_admin_user_password(
+        user_id: str,
+        payload: AdminUserPasswordReset,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ) -> dict[str, str]:
+        """Réinitialise le mot de passe d'un compte existant (PBKDF2-SHA256)."""
+        _require_group_admin(app_runtime, authorization, cookie_token)
+
+        with get_connection(app_runtime.active_db_url) as conn:
+            target_row = conn.execute(
+                "SELECT id FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if target_row is None:
+                raise AuthError("Utilisateur introuvable.", status_code=404)
+
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (hash_password(payload.new_password), user_id),
+            )
+            conn.commit()
+
+        return {"status": "password_reset", "id": user_id}
 
     @router.delete("/users/{user_id}")
     def delete_admin_user(

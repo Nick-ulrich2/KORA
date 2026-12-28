@@ -10,6 +10,7 @@ CONTEXTE DANS LE PROJET :
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import smtplib
@@ -19,6 +20,8 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
+
+import requests
 
 from app.ai.pdf_exporter import format_driver_labels
 from app.ai.schemas import EmailScheduleCreate
@@ -54,6 +57,14 @@ def _resolve_tenant(conn, tenant_slug: str) -> dict[str, Any]:
     return dict(row)
 
 
+def _is_brevo_ready(cfg: Settings) -> bool:
+    return bool(cfg.brevo_api_key and (cfg.brevo_sender_email or cfg.smtp_from or cfg.smtp_user))
+
+
+def _is_smtp_ready(cfg: Settings) -> bool:
+    return bool(cfg.smtp_host and cfg.smtp_user and cfg.smtp_password)
+
+
 def list_email_schedules(
     db_target: str | Path,
     tenant_slug: str,
@@ -76,7 +87,8 @@ def list_email_schedules(
 
     return {
         "tenant_slug": tenant["slug"],
-        "smtp_configured": bool(cfg.smtp_host and cfg.smtp_user and cfg.smtp_password),
+        "smtp_configured": _is_brevo_ready(cfg) or _is_smtp_ready(cfg),
+        "delivery_channel": "brevo_api" if _is_brevo_ready(cfg) else ("smtp" if _is_smtp_ready(cfg) else "dry_run_eml"),
         "schedules": [
             {
                 "schedule_id": r["id"],
@@ -170,6 +182,57 @@ def create_email_schedule(
         "is_active": True,
         "created_at_utc": now_utc,
     }
+
+
+def _send_via_brevo_api(
+    subject: str,
+    body_text: str,
+    recipient_email: str,
+    attachments: list[tuple[str, bytes]],
+    cfg: Settings,
+) -> None:
+    """Envoie un e-mail avec pièces jointes via l'API HTTP Brevo v3 (ne dépend pas des ports SMTP)."""
+    sender_email = cfg.brevo_sender_email or cfg.smtp_from or cfg.smtp_user
+    payload: dict[str, Any] = {
+        "sender": {
+            "name": cfg.brevo_sender_name or "Kora Marketing",
+            "email": sender_email,
+        },
+        "to": [{"email": recipient_email}],
+        "subject": subject,
+        "textContent": body_text,
+    }
+    if attachments:
+        payload["attachment"] = [
+            {
+                "name": filename,
+                "content": base64.b64encode(content).decode("ascii"),
+            }
+            for filename, content in attachments
+        ]
+
+    try:
+        resp = requests.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={
+                "api-key": cfg.brevo_api_key,
+                "accept": "application/json",
+                "content-type": "application/json",
+            },
+            json=payload,
+            timeout=20,
+        )
+    except requests.RequestException as exc:
+        raise CollectorError(
+            f"Échec réseau lors de l'envoi Brevo API : {exc}",
+            status_code=502,
+        ) from exc
+
+    if resp.status_code >= 400:
+        raise CollectorError(
+            f"Échec de l'envoi Brevo API (HTTP {resp.status_code}) : {resp.text[:300]}",
+            status_code=502,
+        )
 
 
 def _send_via_smtp(msg: EmailMessage, cfg: Settings) -> None:
@@ -275,42 +338,57 @@ def _deliver_single_recipient(
     msg.set_content("\n".join(body_lines))
 
     attached_files: list[str] = []
+    brevo_attachments: list[tuple[str, bytes]] = []
     if include_pdf:
         pdf_path = Path(str(cmp_row.get("pdf_path") or ""))
         if pdf_path.exists():
+            pdf_bytes = pdf_path.read_bytes()
             msg.add_attachment(
-                pdf_path.read_bytes(),
+                pdf_bytes,
                 maintype="application",
                 subtype="pdf",
                 filename=pdf_path.name,
             )
             attached_files.append(pdf_path.name)
+            brevo_attachments.append((pdf_path.name, pdf_bytes))
 
     if include_excel:
         excel_path = Path(str(blob.get("excel_path") or ""))
         if excel_path.exists():
+            excel_bytes = excel_path.read_bytes()
             msg.add_attachment(
-                excel_path.read_bytes(),
+                excel_bytes,
                 maintype="application",
                 subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 filename=excel_path.name,
             )
             attached_files.append(excel_path.name)
+            brevo_attachments.append((excel_path.name, excel_bytes))
 
     if has_poster and poster_path is not None:
+        poster_bytes = poster_path.read_bytes()
         msg.add_attachment(
-            poster_path.read_bytes(),
+            poster_bytes,
             maintype="image",
             subtype="png",
             filename=poster_path.name,
         )
         attached_files.append(poster_path.name)
+        brevo_attachments.append((poster_path.name, poster_bytes))
 
     sent_at = _utc_now_iso()
-    smtp_ready = bool(cfg.smtp_host and cfg.smtp_user and cfg.smtp_password)
     eml_archive_path = ""
 
-    if smtp_ready:
+    if _is_brevo_ready(cfg):
+        _send_via_brevo_api(
+            subject=msg["Subject"],
+            body_text="\n".join(body_lines),
+            recipient_email=recipient_email,
+            attachments=brevo_attachments,
+            cfg=cfg,
+        )
+        delivery_status = "sent_brevo"
+    elif _is_smtp_ready(cfg):
         _send_via_smtp(msg, cfg)
         delivery_status = "sent_smtp"
     else:

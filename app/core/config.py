@@ -52,6 +52,10 @@ class Settings(BaseModel):
     token_ttl_minutes: int = int(os.getenv("TOKEN_TTL_MINUTES", "480"))
     remember_me_ttl_minutes: int = int(os.getenv("REMEMBER_ME_TTL_MINUTES", "43200"))
 
+    # Bootstrap automatique de l'administrateur sur une base vierge (ex. Supabase en prod).
+    admin_email: str = os.getenv("ADMIN_EMAIL", "admin@kora.com").strip().lower()
+    admin_password: str = os.getenv("ADMIN_PASSWORD", "").strip()
+
     # Clé légale The Odds API pour récupérer les matchs, scores et cotes (/matches).
     odds_api_key: str = os.getenv("ODDS_API_KEY", "").strip()
 
@@ -79,6 +83,11 @@ class Settings(BaseModel):
     smtp_user: str = os.getenv("SMTP_USER", "").strip()
     smtp_password: str = os.getenv("SMTP_PASSWORD", "").strip()
     smtp_from: str = os.getenv("SMTP_FROM", "").strip()
+
+    # Passerelle HTTP Brevo (recommandée sur serveur cloud où les ports SMTP sont bloqués).
+    brevo_api_key: str = os.getenv("BREVO_API_KEY", "").strip()
+    brevo_sender_email: str = os.getenv("BREVO_SENDER_EMAIL", "").strip()
+    brevo_sender_name: str = os.getenv("BREVO_SENDER_NAME", "Kora Marketing").strip()
 
     # Options de montée en charge (laisser vide / true en local sur Windows).
     redis_url: str = os.getenv("REDIS_URL", "").strip()

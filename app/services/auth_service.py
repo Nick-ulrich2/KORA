@@ -157,6 +157,42 @@ def seed_default_users(db_target: str | Path) -> int:
     return inserted
 
 
+def ensure_initial_admin(db_target: str | Path, settings: Settings) -> bool:
+    """Crée le premier compte `group_admin` sur une base vierge (ex. Supabase en production).
+
+    Ne fait rien si un administrateur existe déjà.
+    """
+    with get_connection(db_target) as conn:
+        admin_count = int(
+            conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE role = 'group_admin'").fetchone()["cnt"]
+        )
+        if admin_count > 0:
+            return False
+
+        admin_email = (settings.admin_email or "admin@kora.com").strip().lower()
+        admin_password = settings.admin_password.strip()
+        if not admin_password:
+            if settings.app_env == "production":
+                return False
+            admin_password = os.getenv("DEV_ADMIN_PASSWORD", "admin123456789")
+
+        conn.execute(
+            """
+            INSERT INTO users (id, tenant_id, email, full_name, password_hash, role, is_active)
+            VALUES (?, NULL, ?, ?, ?, 'group_admin', 1)
+            ON CONFLICT (email) DO NOTHING
+            """,
+            (
+                "usr_group_admin",
+                admin_email,
+                "Admin Groupe",
+                hash_password(admin_password),
+            ),
+        )
+        conn.commit()
+        return True
+
+
 def authenticate_user(
     db_target: str | Path,
     login_req: LoginRequest,

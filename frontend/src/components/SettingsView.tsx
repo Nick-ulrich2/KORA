@@ -1,0 +1,614 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import { FileUp, PanelLeft, Save, Upload } from "lucide-react";
+import { apiFetch } from "@/lib/api";
+import { tr } from "@/lib/i18n";
+import type { DataSourceType, Deliverables, Lang, SettingsPayload } from "@/lib/types";
+import { triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
+
+export function SettingsView({
+  lang,
+  activeSlug,
+  settings,
+  leftCollapsed,
+  onExpandLeft,
+  onReloadSettings,
+  onDeliverablesReady,
+  onToast,
+  onUnauthorized,
+}: {
+  lang: Lang;
+  activeSlug: string;
+  settings: SettingsPayload | null;
+  leftCollapsed: boolean;
+  onExpandLeft: () => void;
+  onReloadSettings: () => Promise<void>;
+  onDeliverablesReady: (del: Deliverables) => void;
+  onToast: (msg: string, isError?: boolean) => void;
+  onUnauthorized: () => void;
+}) {
+  const scrollRef = useElasticOverscroll<HTMLElement>();
+  const saveBtnRef = useRef<HTMLButtonElement | null>(null);
+  const testPillRef = useRef<HTMLSpanElement | null>(null);
+
+  const [sourceType, setSourceType] = useState<DataSourceType>("csv");
+  const [apiUrl, setApiUrl] = useState("");
+  const [apiToken, setApiToken] = useState("");
+  const [sqlUrl, setSqlUrl] = useState("");
+  const [sqlView, setSqlView] = useState("v_kora_players_daily");
+  const [autonomousEnabled, setAutonomousEnabled] = useState(true);
+  const [frequency, setFrequency] = useState<"daily" | "weekly" | "monthly">("weekly");
+  const [day, setDay] = useState("Vendredi");
+  const [time, setTime] = useState("14:00");
+  const [defaultLang, setDefaultLang] = useState<Lang>("fr");
+  const [newEmail, setNewEmail] = useState("");
+  const [primaryColor, setPrimaryColor] = useState("#B10036");
+  const [secondaryColor, setSecondaryColor] = useState("#18181B");
+  const [accentColor, setAccentColor] = useState("#DC2626");
+  const [domain, setDomain] = useState("");
+  const [payments, setPayments] = useState("");
+  const [oddsMode, setOddsMode] = useState<"eco" | "full">("eco");
+
+  const [saving, setSaving] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [connStatus, setConnStatus] = useState<{ text: string; err: boolean } | null>(null);
+  const [testingCamp, setTestingCamp] = useState(false);
+  const [campStatus, setCampStatus] = useState<{ text: string; err: boolean } | null>(null);
+  const [logoTick, setLogoTick] = useState(0);
+
+  useEffect(() => {
+    if (!settings) return;
+    setSourceType(settings.data_source.type || "csv");
+    setApiUrl(settings.data_source.config.api_url || "");
+    setApiToken("");
+    setSqlUrl("");
+    setSqlView(settings.data_source.config.sql_view || "v_kora_players_daily");
+    setAutonomousEnabled(Boolean(settings.schedule.autonomous_enabled));
+    setFrequency(settings.schedule.frequency || "weekly");
+    setDay(settings.schedule.day || "Vendredi");
+    setTime(settings.schedule.time || "14:00");
+    setDefaultLang(settings.schedule.default_language || "fr");
+    setPrimaryColor(settings.brand_kit.primary_color || "#B10036");
+    setSecondaryColor(settings.brand_kit.secondary_color || "#18181B");
+    setAccentColor(settings.brand_kit.accent_color || "#DC2626");
+    setDomain(settings.brand_kit.domain || "");
+    setPayments((settings.brand_kit.payment_methods || []).join(", "));
+    setOddsMode(settings.odds_budget.mode || "eco");
+  }, [settings]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await apiFetch(
+        `/api/v1/workspace/${activeSlug}/settings`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            data_source_type: sourceType,
+            data_source_config: {
+              api_url: apiUrl.trim(),
+              api_token: apiToken.trim(),
+              sql_url: sqlUrl.trim(),
+              sql_view: sqlView.trim(),
+            },
+            autonomous_enabled: autonomousEnabled,
+            schedule_frequency: frequency,
+            schedule_day: day.trim() || "Vendredi",
+            schedule_time: time.trim() || "14:00",
+            default_language: defaultLang,
+            primary_color: primaryColor,
+            secondary_color: secondaryColor,
+            accent_color: accentColor,
+            domain: domain.trim(),
+            payment_methods: payments.split(",").map((s) => s.trim()).filter(Boolean),
+            odds_mode: oddsMode,
+          }),
+        },
+        onUnauthorized
+      );
+      await onReloadSettings();
+      triggerConfirmPulse(saveBtnRef.current, "teal");
+      onToast(tr(lang, "toast_settings_saved"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setTestingConn(true);
+    setConnStatus({ text: "…", err: false });
+    try {
+      const res = await apiFetch<{ connected: boolean; message: string }>(
+        `/api/v1/workspace/${activeSlug}/settings/test-connection`,
+        { method: "POST" },
+        onUnauthorized
+      );
+      setConnStatus({ text: `${res.connected ? "● " : "× "}${res.message}`, err: !res.connected });
+      if (res.connected) {
+        window.setTimeout(() => triggerConfirmPulse(testPillRef.current, "teal"), 40);
+      }
+    } catch (err) {
+      setConnStatus({ text: `× ${err instanceof Error ? err.message : "Erreur"}`, err: true });
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const handleAddEmail = async () => {
+    const clean = newEmail.trim();
+    if (!clean) return;
+    try {
+      await apiFetch(
+        `/api/v1/workspace/${activeSlug}/email-schedules`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recipient_email: clean,
+            frequency,
+            include_pdf: true,
+            include_excel: true,
+          }),
+        },
+        onUnauthorized
+      );
+      setNewEmail("");
+      await onReloadSettings();
+      onToast(tr(lang, "toast_email_added"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    }
+  };
+
+  const handleDeleteEmail = async (scheduleId: string) => {
+    try {
+      await apiFetch(
+        `/api/v1/workspace/${activeSlug}/email-schedules/${scheduleId}`,
+        { method: "DELETE" },
+        onUnauthorized
+      );
+      await onReloadSettings();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    }
+  };
+
+  const handleUploadLogo = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      await apiFetch(`/api/v1/workspace/${activeSlug}/settings/logo`, { method: "POST", body: fd }, onUnauthorized);
+      setLogoTick(Date.now());
+      await onReloadSettings();
+      onToast(tr(lang, "toast_logo_saved"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    }
+  };
+
+  const handleUploadCsv = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      await apiFetch(`/api/v1/workspace/${activeSlug}/settings/upload-csv`, { method: "POST", body: fd }, onUnauthorized);
+      await onReloadSettings();
+      onToast(tr(lang, "toast_csv_saved"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    }
+  };
+
+  const handleTestCampaign = async () => {
+    setTestingCamp(true);
+    setCampStatus({ text: tr(lang, "test_campaign_running"), err: false });
+    try {
+      const runRes = await apiFetch<{
+        status: string;
+        campaign_id?: string | null;
+        error_message?: string | null;
+        qa_verdict?: { score?: number };
+        deliverables?: { title?: string; sms_text?: string; exported_targets_count?: number };
+      }>(
+        `/api/v1/workspace/${activeSlug}/agent/run`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            trigger_source: "manual",
+            language: lang,
+            dry_run: true,
+            idempotency_key: `manual_test_${Date.now()}`,
+            refresh_sports: false,
+            use_vision_qa: false,
+            max_qa_retries: 0,
+          }),
+        },
+        onUnauthorized
+      );
+      const ok = Boolean(runRes.campaign_id);
+      const qaScore = runRes.qa_verdict?.score !== undefined ? `QA ${runRes.qa_verdict.score}/100` : "OK";
+      setCampStatus({
+        text: ok ? `● ${tr(lang, "test_campaign_done")} · ${qaScore}` : `× ${runRes.error_message || runRes.status}`,
+        err: !ok,
+      });
+      onToast(ok ? `${tr(lang, "test_campaign_done")} (${qaScore})` : runRes.error_message || runRes.status, !ok);
+      if (ok && runRes.campaign_id) {
+        const base = `/api/v1/workspace/${activeSlug}/campaigns/${runRes.campaign_id}`;
+        onDeliverablesReady({
+          campaign_id: runRes.campaign_id,
+          title: runRes.deliverables?.title || "",
+          sms_text: runRes.deliverables?.sms_text || "",
+          exported_targets_count: runRes.deliverables?.exported_targets_count || 0,
+          poster_url: `${base}/poster`,
+          pdf_url: `${base}/pdf`,
+          excel_url: `${base}/excel`,
+          pack_zip_url: `${base}/pack.zip`,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Erreur";
+      setCampStatus({ text: `× ${msg}`, err: true });
+      onToast(msg, true);
+    } finally {
+      setTestingCamp(false);
+    }
+  };
+
+  const isEn = lang === "en";
+  const playersCount = Number(settings?.data_source.players_loaded || 0).toLocaleString(
+    isEn ? "en-US" : "fr-FR"
+  );
+  const cachedMatches = settings?.odds_budget.cached_matches || 0;
+  const oddsKeyOk = Boolean(settings?.odds_budget.api_key_configured);
+  const webhookUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/api/v1/workspace/${activeSlug}/events/webhook`
+      : `/api/v1/workspace/${activeSlug}/events/webhook`;
+
+  return (
+    <main id="view-settings" className="settings-screen" ref={scrollRef}>
+      <div className="settings-header">
+        <div className="settings-title-wrap">
+          {leftCollapsed && (
+            <button type="button" className="icon-btn" onClick={onExpandLeft} aria-label="Ouvrir le menu">
+              <PanelLeft size={18} />
+            </button>
+          )}
+          <div>
+            <h1>
+              {tr(lang, "nav_settings")} · {settings?.tenant_name || activeSlug}
+            </h1>
+            <p>{tr(lang, "settings_saved_hint")}</p>
+          </div>
+        </div>
+        <button
+          ref={saveBtnRef}
+          type="button"
+          id="save-settings-btn"
+          className={`btn-primary ${saving ? "is-busy" : ""}`}
+          disabled={saving}
+          onClick={handleSave}
+        >
+          <Save size={14} />
+          <span>{tr(lang, "save")}</span>
+        </button>
+      </div>
+
+      <div className="settings-grid mask-reveal">
+        <div className="s-card">
+          <div className="card-head-row">
+            <h2>{tr(lang, "card_data_source")}</h2>
+            <span className="status-pill sm">{`${playersCount} ${isEn ? "players" : "joueurs"}`}</span>
+          </div>
+
+          <div className="seg-tabs" id="source-tabs">
+            {(
+              [
+                ["api_rest", "API REST"],
+                ["sql_readonly", tr(lang, "src_sql")],
+                ["webhook", "Webhook"],
+                ["csv", "CSV"],
+              ] as [DataSourceType, string][]
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                className={`seg-tab ${sourceType === k ? "active" : ""}`}
+                onClick={() => setSourceType(k)}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          {sourceType === "api_rest" && (
+            <div className="src-panel">
+              <div className="field">
+                <label>{tr(lang, "api_url_label")}</label>
+                <input
+                  type="url"
+                  value={apiUrl}
+                  onChange={(e) => setApiUrl(e.target.value)}
+                  placeholder="https://api.plateformec.com/v1/players/habits"
+                />
+              </div>
+              <div className="field">
+                <label>{tr(lang, "api_token_label")}</label>
+                <input
+                  type="password"
+                  value={apiToken}
+                  onChange={(e) => setApiToken(e.target.value)}
+                  placeholder={
+                    settings?.data_source.config.has_api_token
+                      ? tr(lang, "saved_hint_token")
+                      : "Token / Bearer key"
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {sourceType === "sql_readonly" && (
+            <div className="src-panel">
+              <div className="field">
+                <label>{tr(lang, "sql_url_label")}</label>
+                <input
+                  type="text"
+                  value={sqlUrl}
+                  onChange={(e) => setSqlUrl(e.target.value)}
+                  placeholder={
+                    settings?.data_source.config.has_sql_url
+                      ? tr(lang, "saved_hint_token")
+                      : "postgresql://readonly:***@host:5432/db"
+                  }
+                />
+              </div>
+              <div className="field">
+                <label>{tr(lang, "sql_view_label")}</label>
+                <input
+                  type="text"
+                  value={sqlView}
+                  onChange={(e) => setSqlView(e.target.value)}
+                  placeholder="v_kora_players_daily"
+                />
+              </div>
+            </div>
+          )}
+
+          {sourceType === "webhook" && (
+            <div className="src-panel">
+              <div className="field">
+                <label>{tr(lang, "webhook_url_label")}</label>
+                <input type="text" readOnly value={webhookUrl} />
+              </div>
+              <p className="helper-text">{tr(lang, "webhook_helper")}</p>
+            </div>
+          )}
+
+          {sourceType === "csv" && (
+            <div className="src-panel">
+              <label className="dropzone tall">
+                <input type="file" accept=".csv" hidden onChange={handleUploadCsv} />
+                <FileUp size={16} />
+                <span>{tr(lang, "import_csv_btn")}</span>
+              </label>
+            </div>
+          )}
+
+          <div className="card-foot-row">
+            <div className="test-inline">
+              <button
+                type="button"
+                id="test-source-btn"
+                className={`btn-outline sm ${testingConn ? "is-busy" : ""}`}
+                disabled={testingConn}
+                onClick={handleTestConnection}
+              >
+                {tr(lang, "test_connection")}
+              </button>
+              {connStatus && (
+                <span ref={testPillRef} className={`conn-pill ${connStatus.err ? "err" : ""}`}>
+                  {connStatus.text}
+                </span>
+              )}
+            </div>
+            <span className="foot-hint">{tr(lang, "sql_view_ready")}</span>
+          </div>
+        </div>
+
+        <div className="s-card">
+          <div className="card-head-row">
+            <h2>{tr(lang, "card_schedule")}</h2>
+            <label className={`status-pill sm toggle-pill ${autonomousEnabled ? "" : "is-off"}`}>
+              <input
+                type="checkbox"
+                checked={autonomousEnabled}
+                onChange={(e) => setAutonomousEnabled(e.target.checked)}
+              />
+              <span className="dot-teal" />
+              <span>{autonomousEnabled ? tr(lang, "agent_enabled_pill") : tr(lang, "agent_paused_pill")}</span>
+            </label>
+          </div>
+
+          <div className="field">
+            <label>{tr(lang, "email_recipients")}</label>
+            <div className="inline-add">
+              <input
+                type="email"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder="marketing@plateforme.com"
+              />
+              <button type="button" className="btn-outline sm" onClick={handleAddEmail}>
+                {tr(lang, "add")}
+              </button>
+            </div>
+            <div className="chips-list">
+              {(settings?.schedule.recipients || []).length === 0 ? (
+                <span style={{ fontSize: 12, color: "var(--subtle)" }}>{tr(lang, "no_recipients")}</span>
+              ) : (
+                settings?.schedule.recipients.map((rec) => (
+                  <span key={rec.schedule_id} className="chip-tag">
+                    <span>{rec.recipient_email}</span>
+                    <button type="button" aria-label="Supprimer" onClick={() => handleDeleteEmail(rec.schedule_id)}>
+                      ×
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="three-cols">
+            <div className="field">
+              <label>{tr(lang, "frequency_label")}</label>
+              <select
+                value={frequency}
+                onChange={(e) => setFrequency(e.target.value as "daily" | "weekly" | "monthly")}
+              >
+                <option value="daily">{tr(lang, "freq_daily")}</option>
+                <option value="weekly">{tr(lang, "freq_weekly")}</option>
+                <option value="monthly">{tr(lang, "freq_monthly")}</option>
+              </select>
+            </div>
+            <div className="field">
+              <label>{tr(lang, "day_label")}</label>
+              <select value={day} onChange={(e) => setDay(e.target.value)}>
+                <option value="Lundi">{tr(lang, "day_mon")}</option>
+                <option value="Mardi">{tr(lang, "day_tue")}</option>
+                <option value="Mercredi">{tr(lang, "day_wed")}</option>
+                <option value="Jeudi">{tr(lang, "day_thu")}</option>
+                <option value="Vendredi">{tr(lang, "day_fri")}</option>
+                <option value="Samedi">{tr(lang, "day_sat")}</option>
+                <option value="Dimanche">{tr(lang, "day_sun")}</option>
+              </select>
+            </div>
+            <div className="field">
+              <label>{tr(lang, "time_label")}</label>
+              <input type="text" value={time} onChange={(e) => setTime(e.target.value)} placeholder="14:00" />
+            </div>
+          </div>
+
+          <div className="field">
+            <label>{tr(lang, "default_lang_label")}</label>
+            <select value={defaultLang} onChange={(e) => setDefaultLang(e.target.value as Lang)}>
+              <option value="fr">Français</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+
+          <div className="card-foot-row">
+            <button
+              type="button"
+              id="test-campaign-now-btn"
+              className={`btn-outline sm ${testingCamp ? "is-busy" : ""}`}
+              disabled={testingCamp}
+              onClick={handleTestCampaign}
+            >
+              {tr(lang, "test_campaign_now")}
+            </button>
+            {campStatus && (
+              <span className={`conn-pill ${campStatus.err ? "err" : ""}`}>{campStatus.text}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="s-card">
+          <h2>{tr(lang, "card_brand_kit")}</h2>
+          <label className="dropzone">
+            <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={handleUploadLogo} />
+            {settings?.brand_kit.has_logo && settings.brand_kit.logo_url && (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={`${settings.brand_kit.logo_url}?t=${logoTick}`}
+                className="logo-preview"
+                alt="Logo marque"
+              />
+            )}
+            <Upload size={15} />
+            <span>{settings?.brand_kit.has_logo ? tr(lang, "logo_uploaded") : tr(lang, "upload_logo")}</span>
+          </label>
+
+          <div className="field">
+            <label>{tr(lang, "brand_colors")}</label>
+            <div className="colors-row">
+              <label className="color-card">
+                <input type="color" value={primaryColor} onChange={(e) => setPrimaryColor(e.target.value)} />
+                <div>
+                  <span className="c-name">{tr(lang, "color_primary")}</span>
+                  <span className="c-hex">{primaryColor.toUpperCase()}</span>
+                </div>
+              </label>
+              <label className="color-card">
+                <input type="color" value={secondaryColor} onChange={(e) => setSecondaryColor(e.target.value)} />
+                <div>
+                  <span className="c-name">{tr(lang, "color_secondary")}</span>
+                  <span className="c-hex">{secondaryColor.toUpperCase()}</span>
+                </div>
+              </label>
+              <label className="color-card">
+                <input type="color" value={accentColor} onChange={(e) => setAccentColor(e.target.value)} />
+                <div>
+                  <span className="c-name">{tr(lang, "color_accent")}</span>
+                  <span className="c-hex">{accentColor.toUpperCase()}</span>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div className="two-cols-even">
+            <div className="field">
+              <label>{tr(lang, "domain_label")}</label>
+              <input type="text" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="play.plateforme.com" />
+            </div>
+            <div className="field">
+              <label>{tr(lang, "payments_label")}</label>
+              <input type="text" value={payments} onChange={(e) => setPayments(e.target.value)} placeholder="EcoCash, OneMoney" />
+            </div>
+          </div>
+        </div>
+
+        <div className="s-card">
+          <h2>{tr(lang, "card_odds_budget")}</h2>
+          <label className={`radio-card ${oddsMode === "eco" ? "selected" : ""}`}>
+            <input type="radio" name="odds_mode" value="eco" checked={oddsMode === "eco"} onChange={() => setOddsMode("eco")} />
+            <div>
+              <div className="r-title">{tr(lang, "odds_eco_title")}</div>
+              <div className="r-sub">{tr(lang, "odds_eco_sub")}</div>
+            </div>
+          </label>
+          <label className={`radio-card ${oddsMode === "full" ? "selected" : ""}`}>
+            <input type="radio" name="odds_mode" value="full" checked={oddsMode === "full"} onChange={() => setOddsMode("full")} />
+            <div>
+              <div className="r-title">{tr(lang, "odds_full_title")}</div>
+              <div className="r-sub">{tr(lang, "odds_full_sub")}</div>
+            </div>
+          </label>
+
+          <div className="quota-box">
+            <div className="quota-head">
+              <span>{`${cachedMatches} ${isEn ? "matches cached" : "matchs en cache"}`}</span>
+              <span className="quota-ok">{oddsKeyOk ? (isEn ? "API key OK" : "Clé API OK") : isEn ? "Demo mode" : "Mode démo"}</span>
+            </div>
+            <div className="progress-track">
+              <div
+                className="progress-fill"
+                style={{
+                  width: `${oddsKeyOk ? Math.min(100, Math.max(12, Math.round((cachedMatches / 800) * 100))) : 15}%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}

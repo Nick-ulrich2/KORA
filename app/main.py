@@ -43,7 +43,7 @@ from app.routers.market import build_market_router
 from app.routers.settings import build_settings_router
 from app.routers.tenants import build_tenants_router
 from app.routers.users import build_users_router
-from app.services.auth_service import AuthError, seed_default_users
+from app.services.auth_service import AuthError, ensure_initial_admin, seed_default_users
 from app.services.collector_service import CollectorError
 from app.services.email_service import run_due_email_schedules
 from app.services.job_service import recover_interrupted_jobs
@@ -111,8 +111,10 @@ def create_app(
         initialized_db_url = init_database(active_db_url)
 
         # 2. En mode développement local, créer les comptes de test s'ils n'existent pas encore.
+        #    En production (ex. Supabase vierge), créer le 1er admin si ADMIN_PASSWORD est défini.
         if active_settings.app_env != "production":
             seed_default_users(initialized_db_url)
+        ensure_initial_admin(initialized_db_url, active_settings)
 
         # 3. Nettoyer les tâches de synchro matchs restées bloquées après un crash ou arrêt brutal.
         # En production multi-workers, on ne ferme que les tâches bloquées depuis plus de 15 minutes.
@@ -172,6 +174,8 @@ def create_app(
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if http_request.url.path == "/" or http_request.url.path.startswith("/ui/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         if active_settings.app_env == "production":
             response.headers.setdefault(
                 "Strict-Transport-Security",

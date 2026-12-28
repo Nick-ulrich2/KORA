@@ -1,0 +1,49 @@
+services:
+  - type: web
+    name: kora-v3-api
+    runtime: python
+    plan: free
+    healthCheckPath: /api/v1/health
+    buildCommand: pip install -r requirements.txt && python -m playwright install chromium
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: APP_ENV
+        value: production
+      - key: TRUSTED_PROXY
+        value: "true"
+      - key: ENABLE_SCHEDULER
+        value: "true"
+      - key: ENABLE_AUTONOMOUS_AGENT
+        value: "true"
+      - key: GEMINI_DEV_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_PROD_MODELS
+        value: gemini-4-hydrogen,gemini-3.8-flash,gemini-3.5-flash-lite
+      - key: THESPORTSDB_API_KEY
+        value: "123"
+      - key: BREVO_SENDER_NAME
+        value: Kora Marketing
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ODDS_API_KEY
+        sync: false
+      - key: UNSPLASH_ACCESS_KEY
+        sync: false
+      - key: APIFOOTBALL_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false

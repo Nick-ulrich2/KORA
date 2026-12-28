@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import json
 import re
+import socket
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import requests
-from fastapi import APIRouter, Cookie, File, Header, UploadFile
+from fastapi import APIRouter, Cookie, File, Header, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -17,6 +22,7 @@ from app.agent.analyst import sync_tenant_player_profiles
 from app.core.config import PROJECT_ROOT
 from app.db.database import get_connection
 from app.routers.deps import AUTH_COOKIE_NAME, AppRuntime
+from app.services.auth_service import AuthError
 from app.services.churn_service import import_tenant_players_csv, resolve_tenant_dataset_path
 from app.services.collector_service import CollectorError
 from app.services.email_service import list_email_schedules
@@ -24,6 +30,61 @@ from app.services.email_service import list_email_schedules
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _UPLOADS_BRAND_DIR = PROJECT_ROOT / "assets" / "brands" / "uploads"
 _MAX_LOGO_BYTES = 2 * 1024 * 1024
+
+
+class WebhookPlayerEvent(BaseModel):
+    """Événement joueur temps réel poussé par une plateforme partenaire."""
+
+    player_ref: str = Field(..., min_length=1, max_length=80)
+    event_type: str = Field(..., min_length=1, max_length=40)
+    vertical: str = Field(default="sportsbook", max_length=40)
+    amount_usd: float = Field(default=0.0, ge=0.0)
+    payment_method: str | None = Field(default=None, max_length=60)
+    event_status: str = Field(default="success", max_length=30)
+    favourite_sport: str | None = Field(default=None, max_length=60)
+    responsible_gambling_flag: int | None = Field(default=None, ge=0, le=1)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    event_at_utc: str | None = None
+
+
+def _validate_safe_external_url(raw_url: str) -> str:
+    """Vérifie qu'une URL externe ne cible ni localhost ni une IP privée (anti-SSRF)."""
+    cleaned_url = (raw_url or "").strip()
+    parsed = urlparse(cleaned_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("URL API invalide (http:// ou https:// requis).")
+
+    hostname = parsed.hostname.strip().lower()
+    if hostname == "localhost" or hostname.endswith((".local", ".internal")):
+        raise ValueError("Hôte local ou interne interdit pour des raisons de sécurité.")
+
+    def _assert_public_ip(raw_ip: str) -> None:
+        addr = ipaddress.ip_address(raw_ip)
+        if (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        ):
+            raise ValueError("Adresse IP privée ou réservée interdite (protection anti-SSRF).")
+
+    try:
+        _assert_public_ip(hostname)
+    except ValueError as ip_exc:
+        if "interdite" in str(ip_exc):
+            raise
+        try:
+            addr_info = socket.getaddrinfo(hostname, None)
+        except socket.gaierror as dns_exc:
+            raise ValueError(f"Nom de domaine introuvable : {hostname}") from dns_exc
+        if not addr_info:
+            raise ValueError(f"Nom de domaine introuvable : {hostname}")
+        for entry in addr_info:
+            _assert_public_ip(entry[4][0])
+
+    return cleaned_url
 
 
 class SettingsUpdatePayload(BaseModel):
@@ -68,13 +129,14 @@ def _clean_hex(value: str | None, fallback: str) -> str:
 
 
 def _mask_secret(config_dict: dict[str, Any]) -> dict[str, Any]:
-    """Renvoie une copie de la configuration sans jamais exposer le token en clair."""
+    """Renvoie une copie de la configuration sans jamais exposer les secrets en clair."""
     safe = dict(config_dict)
     raw_token = str(safe.get("api_token") or "")
     safe["has_api_token"] = bool(raw_token)
     safe["api_token"] = ""
     raw_sql_url = str(safe.get("sql_url") or "")
     safe["has_sql_url"] = bool(raw_sql_url)
+    safe["sql_url"] = ""
     return safe
 
 
@@ -195,11 +257,13 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
             tenant_dict = dict(tenant)
             s_row = _ensure_settings_row(conn, tenant_dict["id"])
 
-            # Préserve le token API déjà enregistré si le champ revient vide.
+            # Préserve le token API et la chaîne SQL déjà enregistrés si les champs reviennent vides.
             existing_cfg = json.loads(s_row.get("data_source_config_json") or "{}")
             merged_cfg = {**existing_cfg, **payload.data_source_config}
             if not payload.data_source_config.get("api_token") and existing_cfg.get("api_token"):
                 merged_cfg["api_token"] = existing_cfg["api_token"]
+            if not payload.data_source_config.get("sql_url") and existing_cfg.get("sql_url"):
+                merged_cfg["sql_url"] = existing_cfg["sql_url"]
 
             accent = _clean_hex(payload.accent_color, s_row.get("accent_color") or "#DC2626")
             conn.execute(
@@ -331,14 +395,16 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
 
         if source_type == "api_rest":
             url = str(cfg.get("api_url") or "").strip()
-            if not url.startswith(("https://", "http://")):
-                return {"connected": False, "source_type": "api_rest", "message": "URL API invalide (http/https requis)."}
+            try:
+                safe_url = _validate_safe_external_url(url)
+            except ValueError as url_exc:
+                return {"connected": False, "source_type": "api_rest", "message": str(url_exc)}
             headers = {}
             token = str(cfg.get("api_token") or "").strip()
             if token:
                 headers["Authorization"] = f"Bearer {token}"
             try:
-                resp = requests.get(url, headers=headers, timeout=5)
+                resp = requests.get(safe_url, headers=headers, timeout=5, allow_redirects=False)
                 ok = 200 <= resp.status_code < 400
                 return {
                     "connected": ok,
@@ -371,9 +437,197 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
     ):
         clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
+        filename = (file.filename or "").lower()
+        if not filename.endswith(".csv"):
+            raise CollectorError("Seuls les fichiers .csv sont acceptés.", status_code=400)
         raw_bytes = await file.read()
+        if not raw_bytes:
+            raise CollectorError("Le fichier CSV est vide.", status_code=400)
+        if len(raw_bytes) > runtime.max_csv_upload_bytes:
+            max_mb = max(1, runtime.max_csv_upload_bytes // (1024 * 1024))
+            raise CollectorError(
+                f"Fichier CSV trop volumineux (limite maximale : {max_mb} Mo).",
+                status_code=413,
+            )
         result = import_tenant_players_csv(runtime.active_db_url, clean_slug, raw_bytes)
         players_count = sync_tenant_player_profiles(runtime.active_db_url, clean_slug, force=True)
         return {**result, "profiles_synced": players_count}
+
+    @router.post("/api/v1/workspace/{slug}/events/webhook")
+    async def ingest_workspace_webhook_events(
+        slug: str,
+        request: Request,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+        x_webhook_token: str | None = Header(default=None, alias="X-Webhook-Token"),
+    ):
+        """Reçoit un événement joueur unique ou un lot `{"events": [...]}` en temps réel.
+
+        Authentification acceptée :
+        - Session JWT / cookie (via `authorize_workspace`), OU
+        - En-tête `X-Webhook-Token` égal au `api_token` configuré dans les Réglages de la plateforme.
+        """
+        clean_slug = slug.strip().lower()
+        with get_connection(runtime.active_db_url) as conn:
+            tenant_row = conn.execute(
+                "SELECT id FROM tenants WHERE slug = ? AND is_active = 1",
+                (clean_slug,),
+            ).fetchone()
+            if tenant_row is None:
+                raise CollectorError(f"Plateforme introuvable : {slug}", status_code=404)
+            tenant_id = str(tenant_row["id"])
+            s_row = _ensure_settings_row(conn, tenant_id)
+
+        configured_token = str(
+            json.loads(s_row.get("data_source_config_json") or "{}").get("api_token") or ""
+        ).strip()
+        webhook_token_ok = bool(
+            configured_token
+            and x_webhook_token
+            and hmac.compare_digest(x_webhook_token.strip(), configured_token)
+        )
+        if not webhook_token_ok:
+            if authorization or cookie_token:
+                runtime.authorize_workspace(clean_slug, authorization, cookie_token)
+            else:
+                raise AuthError(
+                    "Authentification webhook invalide (JWT ou X-Webhook-Token requis).",
+                    status_code=401,
+                )
+
+        try:
+            raw_body = await request.json()
+        except Exception as exc:
+            raise CollectorError("Corps JSON invalide.", status_code=400) from exc
+
+        if isinstance(raw_body, dict) and isinstance(raw_body.get("events"), list):
+            raw_events = raw_body["events"]
+        elif isinstance(raw_body, dict):
+            raw_events = [raw_body]
+        else:
+            raise CollectorError("Format attendu : objet événement ou {'events': [...]}.", status_code=400)
+
+        if not raw_events or len(raw_events) > 500:
+            raise CollectorError("Envoyez entre 1 et 500 événements par appel.", status_code=400)
+
+        parsed_events = [WebhookPlayerEvent.model_validate(item) for item in raw_events]
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ingested_events = 0
+        profiles_upserted = 0
+
+        with get_connection(runtime.active_db_url) as conn:
+            for ev in parsed_events:
+                event_id = f"evt_{uuid.uuid4().hex[:12]}"
+                event_ts = (ev.event_at_utc or now_iso).strip()
+                conn.execute(
+                    """
+                    INSERT INTO player_events (
+                        id, tenant_id, player_ref, event_type, vertical, amount_usd,
+                        payment_method, event_status, metadata_json, event_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        tenant_id,
+                        ev.player_ref.strip(),
+                        ev.event_type.strip().lower(),
+                        ev.vertical.strip().lower(),
+                        float(ev.amount_usd),
+                        ev.payment_method,
+                        ev.event_status.strip().lower(),
+                        json.dumps(ev.metadata, ensure_ascii=False),
+                        event_ts,
+                    ),
+                )
+                ingested_events += 1
+
+                is_bet = ev.event_type.strip().lower() in {"bet_placed", "bet", "wager"}
+                is_failed = ev.event_status.strip().lower() == "failed" or ev.event_type.strip().lower() == "payment_failed"
+                stake_inc = float(ev.amount_usd) if is_bet else 0.0
+                bet_inc = 1.0 if is_bet else 0.0
+                fail_inc = 1 if is_failed else 0
+
+                existing_profile = conn.execute(
+                    """
+                    SELECT id, bets_placed_total, total_stake_usd, payment_failures,
+                           favourite_sport, payment_method, responsible_gambling_flag
+                    FROM player_profiles
+                    WHERE tenant_id = ? AND player_ref = ?
+                    """,
+                    (tenant_id, ev.player_ref.strip()),
+                ).fetchone()
+
+                if existing_profile is None:
+                    profile_id = f"prf_{uuid.uuid4().hex[:12]}"
+                    conn.execute(
+                        """
+                        INSERT INTO player_profiles (
+                            id, tenant_id, player_ref, favourite_sport,
+                            responsible_gambling_flag, bets_placed_total,
+                            avg_bet_usd, total_stake_usd, payment_method,
+                            payment_failures, days_since_last_activity, synced_at_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?)
+                        """,
+                        (
+                            profile_id,
+                            tenant_id,
+                            ev.player_ref.strip(),
+                            ev.favourite_sport,
+                            int(ev.responsible_gambling_flag or 0),
+                            bet_inc,
+                            stake_inc if is_bet else 0.0,
+                            stake_inc,
+                            ev.payment_method,
+                            fail_inc,
+                            now_iso,
+                        ),
+                    )
+                else:
+                    new_bets = float(existing_profile["bets_placed_total"] or 0.0) + bet_inc
+                    new_stake = float(existing_profile["total_stake_usd"] or 0.0) + stake_inc
+                    new_avg = (new_stake / new_bets) if new_bets > 0 else 0.0
+                    new_failures = int(existing_profile["payment_failures"] or 0) + fail_inc
+                    new_sport = ev.favourite_sport if ev.favourite_sport is not None else existing_profile["favourite_sport"]
+                    new_pay = ev.payment_method if ev.payment_method is not None else existing_profile["payment_method"]
+                    new_rg = (
+                        int(ev.responsible_gambling_flag)
+                        if ev.responsible_gambling_flag is not None
+                        else int(existing_profile["responsible_gambling_flag"] or 0)
+                    )
+                    conn.execute(
+                        """
+                        UPDATE player_profiles
+                        SET favourite_sport = ?,
+                            payment_method = ?,
+                            responsible_gambling_flag = ?,
+                            bets_placed_total = ?,
+                            avg_bet_usd = ?,
+                            total_stake_usd = ?,
+                            payment_failures = ?,
+                            days_since_last_activity = 0.0,
+                            synced_at_utc = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            new_sport,
+                            new_pay,
+                            new_rg,
+                            new_bets,
+                            round(new_avg, 2),
+                            round(new_stake, 2),
+                            new_failures,
+                            now_iso,
+                            existing_profile["id"],
+                        ),
+                    )
+                profiles_upserted += 1
+            conn.commit()
+
+        return {
+            "status": "ingested",
+            "tenant_slug": clean_slug,
+            "ingested_events": ingested_events,
+            "profiles_upserted": profiles_upserted,
+        }
 
     return router

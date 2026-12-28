@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/ui/styles.css" />
+  <link rel="stylesheet" href="/ui/styles.css?v=ux3" />
 </head>
 <body>
   <!-- ÉCRAN 1 : CONNEXION SPLIT-SCREEN -->
@@ -240,8 +240,9 @@
 
         <div id="deliverables-content" class="deliverables-content hidden">
           <div class="tab-panel" id="panel-poster">
-            <div class="poster-preview-box">
+            <div class="poster-preview-box" id="poster-preview-box">
               <img id="poster-img" src="" alt="Affiche campagne" />
+              <span class="poster-zoom-badge" data-i18n="zoom_poster_hint">Agrandir</span>
             </div>
             <div class="poster-meta" id="poster-meta-title">—</div>
           </div>
@@ -616,6 +617,12 @@
     </main>
   </div>
 
+  <!-- LIGHTBOX FLIP AGRANDISSEMENT AFFICHE -->
+  <div id="poster-lightbox" class="poster-lightbox hidden" role="dialog" aria-modal="true" aria-label="Aperçu affiche">
+    <button type="button" class="lightbox-close-btn" id="poster-lightbox-close" aria-label="Fermer">×</button>
+    <img id="poster-lightbox-img" src="" alt="Affiche campagne agrandie" />
+  </div>
+
   <!-- MODALE MOT DE PASSE OUBLIÉ -->
   <div id="forgot-modal" class="modal-backdrop hidden">
     <div class="modal-card">
@@ -628,7 +635,7 @@
   <!-- TOAST -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/ui/i18n.js"></script>
-  <script src="/ui/app.js"></script>
+  <script src="/ui/i18n.js?v=ux3"></script>
+  <script src="/ui/app.js?v=ux3"></script>
 </body>
 </html>

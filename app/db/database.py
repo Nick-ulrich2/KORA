@@ -115,6 +115,7 @@ def get_engine(db_target: str | Path) -> Engine:
     else:
         engine = create_engine(
             url,
+            connect_args={"prepare_threshold": None},
             pool_pre_ping=True,
             pool_size=5,
             max_overflow=10,

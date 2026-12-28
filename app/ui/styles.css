@@ -92,10 +92,10 @@ button { cursor: pointer; }
 [data-theme="light"] .logo-for-dark { display: none; }
 [data-theme="dark"] .logo-for-light { display: none; }
 
-/* BOUTONS */
+/* BOUTONS (Loi de Fitts + Point focal unique) */
 .btn-primary {
-  height: 38px;
-  padding: 0 16px;
+  height: 40px;
+  padding: 0 18px;
   border-radius: 9px;
   border: none;
   background: var(--crimson);
@@ -107,12 +107,14 @@ button { cursor: pointer; }
   justify-content: center;
   gap: 8px;
   text-decoration: none;
-  transition: background 0.15s ease, opacity 0.15s ease;
+  box-shadow: 0 4px 16px rgba(177, 0, 54, 0.24);
+  transition: background 0.12s ease, opacity 0.12s ease, transform 0.12s ease, box-shadow 0.2s ease;
 }
-.btn-primary:hover { background: var(--crimson-hover); }
-.btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
-.btn-primary.full { width: 100%; height: 42px; font-size: 13.5px; }
-.btn-primary.sm { height: 34px; padding: 0 14px; font-size: 12.5px; border-radius: 8px; }
+.btn-primary:hover { background: var(--crimson-hover); box-shadow: 0 6px 20px rgba(177, 0, 54, 0.34); }
+.btn-primary:active:not(:disabled) { transform: scale(0.985); }
+.btn-primary:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
+.btn-primary.full { width: 100%; height: 44px; font-size: 13.5px; }
+.btn-primary.sm { height: 36px; padding: 0 14px; font-size: 12.5px; border-radius: 8px; box-shadow: 0 3px 12px rgba(177, 0, 54, 0.2); }
 
 .btn-outline {
   height: 38px;
@@ -483,6 +485,7 @@ textarea { height: auto; padding: 11px 12px; resize: vertical; line-height: 1.48
 .sb-bottom { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 5px; }
 .nav-btn {
   width: 100%;
+  min-height: 38px;
   border: none;
   background: transparent;
   padding: 8px 10px;
@@ -494,6 +497,7 @@ textarea { height: auto; padding: 11px 12px; resize: vertical; line-height: 1.48
   align-items: center;
   gap: 9px;
   text-align: left;
+  transition: background 0.08s ease, color 0.08s ease;
 }
 .nav-btn:hover { background: var(--hover); }
 .nav-btn.active { background: var(--active-nav); color: var(--text); font-weight: 650; }
@@ -555,20 +559,21 @@ textarea { height: auto; padding: 11px 12px; resize: vertical; line-height: 1.48
   border-radius: 999px;
 }
 .header-toggle-btn {
-  height: 30px;
-  padding: 0 11px;
+  height: 32px;
+  padding: 0 12px;
   border-radius: 8px;
-  border: 1px solid var(--crimson-border);
-  background: var(--crimson-soft);
-  color: var(--text);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-soft);
   font-size: 12px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  transition: background 0.08s ease, border-color 0.08s ease;
 }
-.header-toggle-btn svg { color: var(--crimson-text); }
-.header-toggle-btn:hover { background: var(--hover); }
+.header-toggle-btn svg { color: var(--muted); }
+.header-toggle-btn:hover { background: var(--hover); border-color: var(--crimson-border); color: var(--text); }
 
 .chat-messages {
   flex: 1;
@@ -756,8 +761,8 @@ textarea { height: auto; padding: 11px 12px; resize: vertical; line-height: 1.48
   height: auto;
 }
 .send-btn {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   border-radius: 9px;
   border: none;
   background: var(--crimson);
@@ -766,8 +771,11 @@ textarea { height: auto; padding: 11px 12px; resize: vertical; line-height: 1.48
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  box-shadow: 0 3px 12px rgba(177, 0, 54, 0.28);
+  transition: background 0.08s ease, transform 0.08s ease;
 }
 .send-btn:hover { background: var(--crimson-hover); }
+.send-btn:active:not(:disabled) { transform: scale(0.95); }
 
 /* PANNEAU DROIT LIVRABLES */
 .right-pane {
@@ -1219,6 +1227,260 @@ textarea { height: auto; padding: 11px 12px; resize: vertical; line-height: 1.48
 
 @media (max-width: 1180px) {
   .users-grid { grid-template-columns: 1fr; }
+}
+
+/* =========================================================
+   SYSTÈME DE MICRO-INTERACTIONS UX (9 PRINCIPES PRO)
+   ========================================================= */
+
+/* 1. Pulsation de confirmation + présence subtile de l'agent actif */
+@keyframes koraConfirmPulse {
+  0% { box-shadow: 0 0 0 0 rgba(177, 0, 54, 0.55); transform: scale(1); }
+  45% { box-shadow: 0 0 0 9px rgba(177, 0, 54, 0); transform: scale(1.025); }
+  100% { box-shadow: 0 0 0 0 rgba(177, 0, 54, 0); transform: scale(1); }
+}
+@keyframes koraConfirmPulseTeal {
+  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); transform: scale(1); }
+  45% { box-shadow: 0 0 0 9px rgba(16, 185, 129, 0); transform: scale(1.025); }
+  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); transform: scale(1); }
+}
+@keyframes koraAliveDot {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.4); }
+  50% { box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
+}
+.confirm-pulse { animation: koraConfirmPulse 0.56s cubic-bezier(0.22, 1, 0.36, 1); }
+.confirm-pulse-teal { animation: koraConfirmPulseTeal 0.56s cubic-bezier(0.22, 1, 0.36, 1); }
+#agent-status-pill .dot-teal { animation: koraAliveDot 3.2s ease-in-out infinite; }
+
+/* 2. Agrandissement continu FLIP de l'affiche HD (sans remplacement sec) */
+.poster-preview-box {
+  position: relative;
+  cursor: zoom-in;
+}
+.poster-zoom-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(12, 12, 15, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  pointer-events: none;
+}
+.poster-preview-box:hover .poster-zoom-badge {
+  opacity: 1;
+  transform: translateY(0);
+}
+.poster-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(9, 9, 11, 0.86);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  opacity: 0;
+  transition: opacity 0.24s ease;
+  cursor: zoom-out;
+}
+.poster-lightbox.open { opacity: 1; }
+.poster-lightbox img {
+  max-width: min(92vw, 900px);
+  max-height: 88vh;
+  width: auto;
+  height: auto;
+  border-radius: 14px;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+  transform-origin: center center;
+  will-change: transform;
+  cursor: zoom-out;
+}
+.lightbox-close-btn {
+  position: fixed;
+  top: 20px;
+  right: 24px;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(19, 19, 23, 0.82);
+  color: #FFFFFF;
+  font-size: 22px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.lightbox-close-btn:hover { background: var(--crimson); border-color: var(--crimson); }
+
+/* 3. Enchaînement d'icônes avec léger flou (Blur Morph) */
+.icon-morph-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: filter 0.14s ease, opacity 0.14s ease, transform 0.14s ease;
+  will-change: filter, opacity, transform;
+}
+.icon-morph-out {
+  filter: blur(4px);
+  opacity: 0;
+  transform: scale(0.76);
+}
+.icon-morph-in {
+  filter: blur(0);
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* 4. Résistance élastique en bout de défilement (Rubber-Band) */
+.chat-messages,
+.right-pane,
+.settings-screen,
+.sb-threads-wrap {
+  overscroll-behavior: contain;
+}
+.rubber-target {
+  transition: transform 0.36s cubic-bezier(0.22, 1.35, 0.36, 1);
+  will-change: transform;
+}
+.rubber-target.rubber-dragging {
+  transition: transform 0.06s linear;
+}
+
+/* 5. Apparition par masque / balayage (clip-path Wipe Reveal) */
+@keyframes koraMaskWipeDown {
+  0% { clip-path: inset(0 0 100% 0 round 12px); opacity: 0.7; }
+  100% { clip-path: inset(0 0 0 0 round 12px); opacity: 1; }
+}
+@keyframes koraMaskWipeLeft {
+  0% { clip-path: inset(0 0 0 100% round 10px); opacity: 0.6; }
+  100% { clip-path: inset(0 0 0 0 round 10px); opacity: 1; }
+}
+.mask-reveal {
+  animation: koraMaskWipeDown 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.toast {
+  animation: koraMaskWipeLeft 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.modal-card {
+  animation: koraMaskWipeDown 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+details.sql-details[open] pre {
+  animation: koraMaskWipeDown 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 7. Éléments fréquents (100x/jour) = transitions ultra-brèves sans rebond */
+.thread-item,
+.seg-tab,
+.tab-btn,
+.q-chip,
+.users-table tbody tr td {
+  transition: background 0.08s ease, color 0.08s ease, border-color 0.08s ease;
+}
+
+/* 8. Loi de Fitts (cibles confortables) + Loi de Hick (puces compactées en discussion) */
+.seg-tab,
+.tab-btn { min-height: 32px; }
+.quick-chips {
+  transition: opacity 0.16s ease, max-height 0.2s ease, margin 0.2s ease;
+  max-height: 80px;
+  overflow: hidden;
+}
+.quick-chips.is-compact {
+  max-height: 0;
+  opacity: 0;
+  margin: 0;
+  pointer-events: none;
+}
+
+/* 9. Seuil de Doherty (< 400 ms de feedback visuel immédiat) */
+@keyframes koraShimmer {
+  0% { background-position: -220% 0; }
+  100% { background-position: 220% 0; }
+}
+@keyframes koraSpin {
+  to { transform: rotate(360deg); }
+}
+.doherty-thinking {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 340px;
+  padding: 12px 15px;
+  border-radius: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.doherty-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+.doherty-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--crimson);
+  animation: koraSpin 0.72s linear infinite;
+  flex-shrink: 0;
+}
+.doherty-bars { display: flex; flex-direction: column; gap: 5px; }
+.doherty-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--surface-soft) 25%, var(--border-strong) 50%, var(--surface-soft) 75%);
+  background-size: 220% 100%;
+  animation: koraShimmer 1.25s ease-in-out infinite;
+}
+.doherty-bar.short { width: 62%; }
+.doherty-bar.mid { width: 84%; }
+
+.skeleton-cell {
+  height: 14px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--surface-soft) 25%, var(--border-strong) 50%, var(--surface-soft) 75%);
+  background-size: 220% 100%;
+  animation: koraShimmer 1.15s ease-in-out infinite;
+}
+button.is-busy {
+  position: relative;
+  pointer-events: none;
+  opacity: 0.85;
+}
+button.is-busy::after {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #FFFFFF;
+  animation: koraSpin 0.7s linear infinite;
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+.btn-outline.is-busy::after {
+  border-color: var(--border-strong);
+  border-top-color: var(--crimson);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @media (max-width: 1100px) {

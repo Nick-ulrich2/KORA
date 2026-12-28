@@ -518,10 +518,246 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
             400,
         )
 
-        # 7. Suppression du compte de test (200)
+        # 7. Réinitialisation de mot de passe par l'admin puis connexion avec le nouveau mot de passe
+        reset_resp = self.client.patch(
+            f"/api/v1/admin/users/{new_user_id}/password",
+            json={"new_password": "NewResetPassword#2026"},
+            headers=admin_headers,
+        )
+        self.assertEqual(reset_resp.status_code, 200, reset_resp.text)
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/auth/login",
+                json={"email": "nouveau.marketer@plateforme1.com", "password": "StrongPassword#2026"},
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            self._login("nouveau.marketer@plateforme1.com", "NewResetPassword#2026")["user"]["tenant_slug"],
+            "plateforme-bet-1",
+        )
+
+        # 8. Suppression du compte de test (200)
         del_resp = self.client.delete(f"/api/v1/admin/users/{new_user_id}", headers=admin_headers)
         self.assertEqual(del_resp.status_code, 200)
         self.assertEqual(del_resp.json()["status"], "deleted")
+
+    def test_security_ssrf_sql_masking_and_csv_limit(self) -> None:
+        login = self._login("admin@kora.com", "admin123456789")
+        headers = {"Authorization": f"Bearer {login['access_token']}"}
+
+        # 1. sql_url doit être masqué dans GET et préservé si vide dans PUT
+        upd_sql = self.client.put(
+            "/api/v1/workspace/plateforme-bet-1/settings",
+            json={
+                "data_source_type": "api_rest",
+                "data_source_config": {
+                    "api_url": "http://127.0.0.1:8000/internal",
+                    "api_token": "wh_secret_tok_123",
+                    "sql_url": "postgresql://ro:supersecret@db.example.com:5432/kora",
+                },
+            },
+            headers=headers,
+        )
+        self.assertEqual(upd_sql.status_code, 200, upd_sql.text)
+        cfg_out = upd_sql.json()["data_source"]["config"]
+        self.assertEqual(cfg_out["sql_url"], "")
+        self.assertTrue(cfg_out["has_sql_url"])
+        self.assertEqual(cfg_out["api_token"], "")
+        self.assertTrue(cfg_out["has_api_token"])
+
+        # Re-PUT avec sql_url vide -> secret conservé
+        upd_keep = self.client.put(
+            "/api/v1/workspace/plateforme-bet-1/settings",
+            json={
+                "data_source_type": "api_rest",
+                "data_source_config": {"api_url": "http://169.254.169.254/latest/meta-data/", "sql_url": ""},
+            },
+            headers=headers,
+        )
+        self.assertEqual(upd_keep.status_code, 200)
+        self.assertTrue(upd_keep.json()["data_source"]["config"]["has_sql_url"])
+
+        # 2. Protection SSRF bloque 169.254.169.254 et 127.0.0.1
+        tc_meta = self.client.post("/api/v1/workspace/plateforme-bet-1/settings/test-connection", headers=headers)
+        self.assertEqual(tc_meta.status_code, 200)
+        self.assertFalse(tc_meta.json()["connected"])
+        self.assertIn("SSRF", tc_meta.json()["message"])
+
+        self.client.put(
+            "/api/v1/workspace/plateforme-bet-1/settings",
+            json={"data_source_type": "api_rest", "data_source_config": {"api_url": "http://localhost:8000"}},
+            headers=headers,
+        )
+        tc_local = self.client.post("/api/v1/workspace/plateforme-bet-1/settings/test-connection", headers=headers)
+        self.assertFalse(tc_local.json()["connected"])
+
+        # 3. Upload CSV rejette extension invalide (400) et taille excessive (413)
+        bad_ext = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/settings/upload-csv",
+            files={"file": ("evil.txt", b"a,b\n1,2\n", "text/plain")},
+            headers=headers,
+        )
+        self.assertEqual(bad_ext.status_code, 400)
+
+        oversized = b"col1,col2\n" + (b"1,2\n" * 2_800_000)
+        too_big = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/settings/upload-csv",
+            files={"file": ("huge.csv", oversized, "text/csv")},
+            headers=headers,
+        )
+        self.assertEqual(too_big.status_code, 413)
+
+    def test_webhook_ingestion_and_sweep_respects_settings(self) -> None:
+        from datetime import datetime, timezone
+        from app.agent.supervisor import run_autonomous_sweep
+
+        login = self._login("admin@kora.com", "admin123456789")
+        headers = {"Authorization": f"Bearer {login['access_token']}"}
+
+        # Configurer un token webhook dédié sur plateforme-bet-1
+        self.client.put(
+            "/api/v1/workspace/plateforme-bet-1/settings",
+            json={
+                "data_source_type": "webhook",
+                "data_source_config": {"api_token": "secret-hook-99"},
+                "autonomous_enabled": False,
+                "schedule_frequency": "weekly",
+                "schedule_day": "Vendredi",
+                "schedule_time": "14:00",
+            },
+            headers=headers,
+        )
+
+        # Sans cookie ni token valide -> 401
+        self.client.cookies.clear()
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/workspace/plateforme-bet-1/events/webhook",
+                json={"player_ref": "WH-001", "event_type": "bet_placed", "amount_usd": 25.0},
+            ).status_code,
+            401,
+        )
+        # Mauvais X-Webhook-Token -> 401
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/workspace/plateforme-bet-1/events/webhook",
+                json={"player_ref": "WH-001", "event_type": "bet_placed", "amount_usd": 25.0},
+                headers={"X-Webhook-Token": "wrong-token"},
+            ).status_code,
+            401,
+        )
+
+        # Avec X-Webhook-Token -> 200 et upsert immédiat dans player_events & player_profiles
+        wh_resp = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/events/webhook",
+            json={
+                "events": [
+                    {
+                        "player_ref": "WH-001",
+                        "event_type": "bet_placed",
+                        "amount_usd": 45.5,
+                        "favourite_sport": "Football",
+                        "payment_method": "EcoCash",
+                    }
+                ]
+            },
+            headers={"X-Webhook-Token": "secret-hook-99"},
+        )
+        self.assertEqual(wh_resp.status_code, 200, wh_resp.text)
+        self.assertEqual(wh_resp.json()["ingested_events"], 1)
+
+        with get_connection(self.db_url) as conn:
+            evt_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM player_events WHERE player_ref='WH-001'").fetchone()["cnt"]
+            prf = conn.execute("SELECT total_stake_usd, favourite_sport FROM player_profiles WHERE player_ref='WH-001'").fetchone()
+        self.assertEqual(evt_cnt, 1)
+        self.assertAlmostEqual(float(prf["total_stake_usd"]), 45.5)
+        self.assertEqual(prf["favourite_sport"], "Football")
+
+        # run_autonomous_sweep respecte autonomous_enabled=False -> skipped_paused
+        # et le créneau horaire (lundi 10h) -> skipped_not_due pour plateforme-bet-2
+        monday_utc = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+        sweep_res = run_autonomous_sweep(self.db_url, self.settings, dry_run=True, now_utc=monday_utc)
+        status_by_slug = {item["tenant_slug"]: item["status"] for item in sweep_res}
+        self.assertEqual(status_by_slug["plateforme-bet-1"], "skipped_paused")
+        self.assertEqual(status_by_slug["plateforme-bet-2"], "skipped_not_due")
+
+    def test_brevo_http_email_delivery(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from app.services.email_service import _send_via_brevo_api
+
+        brevo_cfg = self.settings.model_copy(
+            update={
+                "brevo_api_key": "xkeysib-test-123",
+                "brevo_sender_email": "noreply@kora.example",
+                "brevo_sender_name": "Kora Marketing",
+            }
+        )
+        fake_resp = MagicMock()
+        fake_resp.status_code = 201
+        fake_resp.text = '{"messageId":"msg_1"}'
+
+        with patch("app.services.email_service.requests.post", return_value=fake_resp) as mock_post:
+            _send_via_brevo_api(
+                subject="Pack test",
+                body_text="Bonjour",
+                recipient_email="marketer@example.com",
+                attachments=[("brief.pdf", b"%PDF-1.4")],
+                cfg=brevo_cfg,
+            )
+            self.assertEqual(mock_post.call_count, 1)
+            sent_json = mock_post.call_args.kwargs["json"]
+            self.assertEqual(sent_json["to"][0]["email"], "marketer@example.com")
+            self.assertEqual(sent_json["attachment"][0]["name"], "brief.pdf")
+
+    def test_chat_campaign_normalizes_hallucinated_persona(self) -> None:
+        from app.agent.chat_orchestrator import ChatTurnPlan, handle_chat_message
+
+        login = self._login("manager@bet-platform-1.local", "BetPlat1#2026")
+        headers = {"Authorization": f"Bearer {login['access_token']}"}
+
+        # Simule Gemini renvoyant "Tous les parieurs" (anciennement cause du crash Segment inconnu).
+        def fake_hallucinating_llm(**_kwargs):
+            return ChatTurnPlan(intent="campaign", target_persona="Tous les parieurs"), "mock"
+
+        res = handle_chat_message(
+            db_target=self.db_url,
+            tenant_slug="plateforme-bet-1",
+            user_id=login["user"]["id"],
+            message="Prépare s'il te plaît une belle opération marketing de reprise",
+            language="fr",
+            settings=self.settings,
+            dataset_path_override=self.csv_path,
+            intent_llm_fn=fake_hallucinating_llm,
+        )
+        deliv = res["deliverables"]
+        self.assertIsNotNone(deliv, res)
+        self.assertTrue(res["message"]["campaign_id"])
+        for key in ("poster_url", "pdf_url", "excel_url", "pack_zip_url"):
+            r = self.client.get(deliv[key], headers=headers)
+            self.assertEqual(r.status_code, 200, f"Livrable inaccessible: {key} -> {deliv[key]}")
+
+    def test_ensure_initial_admin_bootstraps_fresh_prod_db(self) -> None:
+        from app.services.auth_service import ensure_initial_admin
+
+        with get_connection(self.db_url) as conn:
+            conn.execute("DELETE FROM users WHERE role = 'group_admin'")
+            conn.commit()
+
+        prod_cfg = self.settings.model_copy(
+            update={
+                "app_env": "production",
+                "secret_key": "a" * 40,
+                "admin_email": "boss@kora.com",
+                "admin_password": "ProdAdminPassword#2026",
+            }
+        )
+        created_first = ensure_initial_admin(self.db_url, prod_cfg)
+        created_second = ensure_initial_admin(self.db_url, prod_cfg)
+        self.assertTrue(created_first)
+        self.assertFalse(created_second)
+        res = self._login("boss@kora.com", "ProdAdminPassword#2026")
+        self.assertEqual(res["user"]["role"], "group_admin")
 
 
 if __name__ == "__main__":

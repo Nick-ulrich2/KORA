@@ -1,0 +1,363 @@
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Eye, EyeOff, PanelLeft, Plus } from "lucide-react";
+import { apiFetch } from "@/lib/api";
+import { tr } from "@/lib/i18n";
+import type { AdminUsersPayload, Lang, UserOut, UserRole } from "@/lib/types";
+import { MorphIcon, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
+
+export function UsersView({
+  lang,
+  currentUser,
+  leftCollapsed,
+  onExpandLeft,
+  onToast,
+  onUnauthorized,
+}: {
+  lang: Lang;
+  currentUser: UserOut;
+  leftCollapsed: boolean;
+  onExpandLeft: () => void;
+  onToast: (msg: string, isError?: boolean) => void;
+  onUnauthorized: () => void;
+}) {
+  const scrollRef = useElasticOverscroll<HTMLElement>();
+  const submitBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const [data, setData] = useState<AdminUsersPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [role, setRole] = useState<UserRole>("brand_manager");
+  const [tenantSlug, setTenantSlug] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [formErr, setFormErr] = useState("");
+
+  const loadUsers = useCallback(async () => {
+    setLoading(true);
+    try {
+      const payload = await apiFetch<AdminUsersPayload>("/api/v1/admin/users", {}, onUnauthorized);
+      setData(payload);
+      setTenantSlug((prev) =>
+        prev && payload.tenants.some((t) => t.slug === prev) ? prev : payload.tenants[0]?.slug || ""
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    } finally {
+      setLoading(false);
+    }
+  }, [onToast, onUnauthorized]);
+
+  useEffect(() => {
+    void loadUsers();
+  }, [loadUsers]);
+
+  const handleCreate = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    setFormErr("");
+    setSubmitting(true);
+    try {
+      await apiFetch(
+        "/api/v1/admin/users",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            full_name: fullName.trim(),
+            email: email.trim(),
+            password,
+            role,
+            tenant_slug: role === "group_admin" ? null : tenantSlug,
+          }),
+        },
+        onUnauthorized
+      );
+      setFullName("");
+      setEmail("");
+      setPassword("");
+      setRole("brand_manager");
+      triggerConfirmPulse(submitBtnRef.current, "teal");
+      onToast(tr(lang, "toast_user_created"));
+      await loadUsers();
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : "Erreur");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleStatus = async (userId: string, nextActive: boolean) => {
+    try {
+      await apiFetch(
+        `/api/v1/admin/users/${userId}/status`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: nextActive }),
+        },
+        onUnauthorized
+      );
+      onToast(tr(lang, "toast_user_updated"));
+      await loadUsers();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    }
+  };
+
+  const handleResetPw = async (userId: string) => {
+    const nextPw = window.prompt(tr(lang, "prompt_new_password"));
+    if (nextPw === null) return;
+    if (nextPw.length < 8) {
+      onToast(tr(lang, "password_too_short"), true);
+      return;
+    }
+    try {
+      await apiFetch(
+        `/api/v1/admin/users/${userId}/password`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ new_password: nextPw }),
+        },
+        onUnauthorized
+      );
+      onToast(tr(lang, "toast_password_reset"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    }
+  };
+
+  const handleDelete = async (userId: string) => {
+    if (!window.confirm(tr(lang, "confirm_delete_user"))) return;
+    try {
+      await apiFetch(`/api/v1/admin/users/${userId}`, { method: "DELETE" }, onUnauthorized);
+      onToast(tr(lang, "toast_user_deleted"));
+      await loadUsers();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    }
+  };
+
+  const roleLabel = (r: UserRole) =>
+    r === "group_admin"
+      ? tr(lang, "role_group_admin")
+      : r === "crm_operator"
+      ? tr(lang, "role_crm_operator")
+      : tr(lang, "role_brand_manager");
+
+  const users = data?.users || [];
+  const countUnit = lang === "en" ? (users.length > 1 ? "accounts" : "account") : users.length > 1 ? "comptes" : "compte";
+
+  return (
+    <main id="view-users" className="settings-screen" ref={scrollRef}>
+      <div className="settings-header">
+        <div className="settings-title-wrap">
+          {leftCollapsed && (
+            <button type="button" className="icon-btn" onClick={onExpandLeft} aria-label="Ouvrir le menu">
+              <PanelLeft size={18} />
+            </button>
+          )}
+          <div>
+            <h1>{tr(lang, "users_title")}</h1>
+            <p>{tr(lang, "users_subtitle")}</p>
+          </div>
+        </div>
+        <span className="status-pill sm">{`${users.length} ${countUnit}`}</span>
+      </div>
+
+      <div className="users-grid mask-reveal">
+        <div className="s-card">
+          <h2>{tr(lang, "users_create_card")}</h2>
+          <form id="create-user-form" onSubmit={handleCreate} autoComplete="off">
+            <div className="field">
+              <label htmlFor="new-user-name">{tr(lang, "user_fullname")}</label>
+              <input
+                id="new-user-name"
+                type="text"
+                required
+                minLength={2}
+                maxLength={100}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="Ex : Marie Nguemo"
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="new-user-email">{tr(lang, "user_email")}</label>
+              <input
+                id="new-user-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="marie@plateforme.com"
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="new-user-password">{tr(lang, "user_password")}</label>
+              <div className="input-with-icons has-trail">
+                <input
+                  id="new-user-password"
+                  type={showPw ? "text" : "password"}
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                />
+                <button
+                  type="button"
+                  className="icon-btn trail-btn"
+                  aria-label="Afficher le mot de passe"
+                  onClick={() => setShowPw((v) => !v)}
+                >
+                  <MorphIcon morphKey={showPw}>
+                    {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </MorphIcon>
+                </button>
+              </div>
+              <span className="helper-text">{tr(lang, "user_password_hint")}</span>
+            </div>
+
+            <div className="field">
+              <label htmlFor="new-user-role">{tr(lang, "user_role")}</label>
+              <select
+                id="new-user-role"
+                value={role}
+                onChange={(e) => setRole(e.target.value as UserRole)}
+              >
+                <option value="brand_manager">{tr(lang, "role_brand_manager")}</option>
+                <option value="crm_operator">{tr(lang, "role_crm_operator")}</option>
+                <option value="group_admin">{tr(lang, "role_group_admin")}</option>
+              </select>
+            </div>
+
+            {role !== "group_admin" && (
+              <div className="field">
+                <label htmlFor="new-user-tenant">{tr(lang, "user_tenant")}</label>
+                <select
+                  id="new-user-tenant"
+                  value={tenantSlug}
+                  onChange={(e) => setTenantSlug(e.target.value)}
+                >
+                  {(data?.tenants || []).map((tn) => (
+                    <option key={tn.slug} value={tn.slug}>
+                      {tn.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {formErr && <div className="form-error">{formErr}</div>}
+
+            <button
+              ref={submitBtnRef}
+              type="submit"
+              id="create-user-submit-btn"
+              className={`btn-primary full ${submitting ? "is-busy" : ""}`}
+              disabled={submitting}
+            >
+              <Plus size={14} />
+              <span>{tr(lang, "user_create_btn")}</span>
+            </button>
+          </form>
+        </div>
+
+        <div className="s-card users-list-card">
+          <div className="card-head-row">
+            <h2>{tr(lang, "users_list_card")}</h2>
+          </div>
+          <div className="users-table-wrap">
+            <table className="users-table">
+              <thead>
+                <tr>
+                  <th>{tr(lang, "col_user")}</th>
+                  <th>{tr(lang, "col_role")}</th>
+                  <th>{tr(lang, "col_platform")}</th>
+                  <th>{tr(lang, "col_status")}</th>
+                  <th className="ta-right">{tr(lang, "col_actions")}</th>
+                </tr>
+              </thead>
+              <tbody id="users-table-body">
+                {loading && !data ? (
+                  [0, 1, 2].map((i) => (
+                    <tr key={i}>
+                      <td colSpan={5}>
+                        <div className="skeleton-cell" />
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  users.map((usr) => {
+                    const isSelf = usr.id === currentUser.id;
+                    return (
+                      <tr key={usr.id}>
+                        <td>
+                          <div className="user-cell-name">
+                            {usr.full_name}
+                            {isSelf && <span className="you-tag">{tr(lang, "you_badge")}</span>}
+                          </div>
+                          <div className="user-cell-email">{usr.email}</div>
+                        </td>
+                        <td>
+                          <span className={`role-badge ${usr.role === "group_admin" ? "admin" : ""}`}>
+                            {roleLabel(usr.role)}
+                          </span>
+                        </td>
+                        <td>
+                          {usr.role === "group_admin"
+                            ? tr(lang, "user_all_tenants")
+                            : usr.tenant_name || usr.tenant_slug || "—"}
+                        </td>
+                        <td>
+                          <span className={usr.is_active ? "status-badge-active" : "status-badge-off"}>
+                            {usr.is_active && <span className="dot-teal" />}
+                            <span>{usr.is_active ? tr(lang, "status_active") : tr(lang, "status_disabled")}</span>
+                          </span>
+                        </td>
+                        <td className="ta-right">
+                          <div className="user-actions-cell">
+                            <button
+                              type="button"
+                              className="btn-outline xs"
+                              onClick={() => handleResetPw(usr.id)}
+                            >
+                              {tr(lang, "action_reset_pw")}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-outline xs"
+                              disabled={isSelf}
+                              onClick={() => handleToggleStatus(usr.id, !usr.is_active)}
+                            >
+                              {usr.is_active ? tr(lang, "action_disable") : tr(lang, "action_enable")}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-danger-ghost"
+                              disabled={isSelf}
+                              onClick={() => handleDelete(usr.id)}
+                            >
+                              {tr(lang, "action_delete")}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}

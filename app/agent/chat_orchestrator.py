@@ -102,6 +102,32 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+_DIRECT_CAMPAIGN_RE = re.compile(
+    r"^\s*(?:prépare|prepare|lance|lancer|launch|essaie|essayer|try|crée|creer|create|génère|genere|generate)"
+    r"\s+(?:une|un|a|le|la|the)?\s*(?:campagne|campaign|pack)\b[^?]*$",
+    flags=re.IGNORECASE,
+)
+
+
+def _normalize_target_persona(raw_persona: str | None) -> str:
+    """Ramène toute variante renvoyée par Gemini vers l'un des 4 segments exacts ou 'ALL'."""
+    raw = (raw_persona or "").strip()
+    if not raw:
+        return "ALL"
+    low = raw.lower()
+    if low in {"all", "tous", "toutes", "everyone", "tous les parieurs", "tous les profils", "all players", "all profiles"}:
+        return "ALL"
+    if "vip" in low or "high-roller" in low or "high roller" in low or "gros parieur" in low:
+        return "VIP / High-Rollers à Sécuriser"
+    if "casino" in low or "crash" in low or "aviator" in low:
+        return "Passionnés Casino & Crash Games"
+    if "volatil" in low or "casual" in low:
+        return "Parieurs Sportifs Volatils (À Fidéliser)"
+    if "fid" in low or "regular" in low or "loyal" in low or "régulier" in low or "regulier" in low:
+        return "Parieurs Sportifs Fidèles"
+    return "ALL"
+
+
 def _detect_message_language(message: str, fallback_lang: Literal["fr", "en"]) -> Literal["fr", "en"]:
     text = (message or "").strip()
     if re.search(r"\b(in english|reply in english)\b", text, flags=re.IGNORECASE):
@@ -330,6 +356,15 @@ def _plan_turn(
     if _DATASET_META_RE.search(message or ""):
         return ChatTurnPlan(intent="general", direct_reply=_format_dataset_schema_reply(lang))
 
+    # Court-circuit déterministe pour le clic sur « Lancer campagne » / « Essayer une campagne maintenant ».
+    if _DIRECT_CAMPAIGN_RE.search(message or "") and not re.search(r"\b(combien|how many|analyse|analyze|stats|top)\b", low):
+        return ChatTurnPlan(
+            intent="campaign",
+            target_persona=_normalize_target_persona(message),
+            wants_live_match=bool(_SPORTS_CONTEXT_RE.search(low)),
+            needs_live_sports=bool(_SPORTS_CONTEXT_RE.search(low)),
+        )
+
     effective_llm = llm_fn or generate_structured_output
     if llm_fn is None and not settings.gemini_api_key:
         return _detect_intent_heuristic(message, tenant_name, lang, history_text)
@@ -376,6 +411,7 @@ def _plan_turn(
             plan.sql_query = ""
         elif _CONVERSATION_META_RE.search(message or "") and plan.intent != "general":
             return ChatTurnPlan(intent="general", direct_reply=_format_offline_summary(history_text, lang))
+        plan.target_persona = _normalize_target_persona(plan.target_persona)
         return plan
     except Exception as exc:
         logger.warning("Routage chat fallback (%s)", exc)
@@ -643,7 +679,7 @@ def handle_chat_message(
             trigger_source="api",
             language=reply_lang,
             risk_scope=plan.risk_scope,
-            target_persona=plan.target_persona or "ALL",
+            target_persona=_normalize_target_persona(plan.target_persona),
             dry_run=True,
             idempotency_key=f"chat_{uuid.uuid4().hex[:14]}",
             max_qa_retries=0,

@@ -7,19 +7,16 @@ Le marketeur reste toujours le **Human-in-the-Loop** : l'agent prépare, audite 
 ## Lancement rapide (PowerShell)
 
 ```powershell
+# 1. Backend FastAPI (http://127.0.0.1:8000)
 cd c:\Users\U.Nfoto\Documents\primebet\Agent_Kora_v3
-
-# Nouvelle génération immédiate (force une clé unique à chaque appel)
-..\betting-ai-analytics-v2\.venv\Scripts\python.exe scripts/run_agent.py --tenant plateforme-bet-1 --dry-run --force
-
-# Avec promotion personnalisée et envoi e-mail
-..\betting-ai-analytics-v2\.venv\Scripts\python.exe scripts/run_agent.py --tenant plateforme-bet-1 --force --language fr --promo "Bonus +100% ce soir !"
-
-# Serveur Web + API + Agent Kora V3 (interface accessible sur http://127.0.0.1:8000/)
-# Si le .venv est déjà activé :
-python -m uvicorn app.main:app --reload
-# Sinon directement via le python du .venv :
 ..\betting-ai-analytics-v2\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+
+# 2. Frontend Next.js 16 + React 19 (http://localhost:3000)
+cd c:\Users\U.Nfoto\Documents\primebet\Agent_Kora_v3\frontend
+npm.cmd run dev
+
+# CLI Agent autonome (sans interface)
+..\betting-ai-analytics-v2\.venv\Scripts\python.exe scripts/run_agent.py --tenant plateforme-bet-1 --dry-run --force
 ```
 
 ### Comptes locaux de démonstration (créés automatiquement en dev)

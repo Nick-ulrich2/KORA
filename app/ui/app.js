@@ -5,6 +5,126 @@
 
   const ICON_MOON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>';
   const ICON_SUN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  const ICON_EYE_OPEN = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const ICON_EYE_OFF = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  const ICON_CHECK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+
+  // --- OUTILS UX (Pulsation, Morph flou, Élastique, Lightbox FLIP, Loi de Hick, Doherty) ---
+  function triggerConfirmPulse(el, variant = "crimson") {
+    if (!el) return;
+    const cls = variant === "teal" ? "confirm-pulse-teal" : "confirm-pulse";
+    el.classList.remove("confirm-pulse", "confirm-pulse-teal");
+    void el.offsetWidth; // redémarre proprement l'animation
+    el.classList.add(cls);
+    setTimeout(() => el.classList.remove(cls), 620);
+  }
+
+  function morphIcon(el, newSvgHtml) {
+    if (!el) return;
+    el.classList.add("icon-morph-target");
+    if (!el.innerHTML.trim()) {
+      el.innerHTML = newSvgHtml;
+      return;
+    }
+    el.classList.remove("icon-morph-in");
+    el.classList.add("icon-morph-out");
+    setTimeout(() => {
+      el.innerHTML = newSvgHtml;
+      el.classList.remove("icon-morph-out");
+      el.classList.add("icon-morph-in");
+    }, 105);
+  }
+
+  function setButtonBusy(btn, busy) {
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.classList.toggle("is-busy", !!busy);
+  }
+
+  function syncQuickChipsHick() {
+    const chips = document.querySelector(".quick-chips");
+    const box = $("chat-messages");
+    if (!chips || !box) return;
+    const hasConversation = box.querySelectorAll(".msg-row").length > 0;
+    chips.classList.toggle("is-compact", hasConversation);
+  }
+
+  function attachElasticOverscroll(container) {
+    if (!container || container.dataset.elasticReady === "1") return;
+    container.dataset.elasticReady = "1";
+    let offset = 0;
+    let resetTimer = null;
+    const release = () => {
+      offset = 0;
+      container.classList.remove("rubber-dragging");
+      container.style.transform = "";
+    };
+    container.addEventListener("wheel", (ev) => {
+      const atTop = container.scrollTop <= 0 && ev.deltaY < 0;
+      const atBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - 1 && ev.deltaY > 0;
+      if (!atTop && !atBottom) return;
+      container.classList.add("rubber-target", "rubber-dragging");
+      const delta = Math.sign(-ev.deltaY) * Math.min(10, Math.abs(ev.deltaY) * 0.14);
+      offset = Math.max(-18, Math.min(18, offset + delta));
+      container.style.transform = `translateY(${offset.toFixed(1)}px)`;
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(release, 110);
+    }, { passive: true });
+  }
+
+  let _lightboxOriginRect = null;
+  function openPosterZoom(sourceImg) {
+    if (!sourceImg || !sourceImg.src) return;
+    const lb = $("poster-lightbox");
+    const lbImg = $("poster-lightbox-img");
+    if (!lb || !lbImg) return;
+    _lightboxOriginRect = sourceImg.getBoundingClientRect();
+    lbImg.src = sourceImg.src;
+    lb.classList.remove("hidden");
+    lbImg.style.transition = "none";
+    lbImg.style.transform = "";
+    const targetRect = lbImg.getBoundingClientRect();
+    if (_lightboxOriginRect.width > 0 && targetRect.width > 0) {
+      const dx = (_lightboxOriginRect.left + _lightboxOriginRect.width / 2) - (targetRect.left + targetRect.width / 2);
+      const dy = (_lightboxOriginRect.top + _lightboxOriginRect.height / 2) - (targetRect.top + targetRect.height / 2);
+      const sx = _lightboxOriginRect.width / targetRect.width;
+      const sy = _lightboxOriginRect.height / targetRect.height;
+      lbImg.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
+      void lbImg.offsetWidth;
+    }
+    lb.classList.add("open");
+    lbImg.style.transition = "transform 0.34s cubic-bezier(0.22, 1, 0.36, 1)";
+    lbImg.style.transform = "translate(0, 0) scale(1)";
+  }
+
+  function closePosterZoom() {
+    const lb = $("poster-lightbox");
+    const lbImg = $("poster-lightbox-img");
+    if (!lb || lb.classList.contains("hidden")) return;
+    lb.classList.remove("open");
+    if (_lightboxOriginRect && lbImg) {
+      const srcImg = $("poster-img");
+      const curRect = srcImg ? srcImg.getBoundingClientRect() : _lightboxOriginRect;
+      const baseW = lbImg.offsetWidth || 1;
+      const baseH = lbImg.offsetHeight || 1;
+      const targetRect = {
+        left: (window.innerWidth - baseW) / 2,
+        top: (window.innerHeight - baseH) / 2,
+        width: baseW,
+        height: baseH,
+      };
+      const dx = (curRect.left + curRect.width / 2) - (targetRect.left + targetRect.width / 2);
+      const dy = (curRect.top + curRect.height / 2) - (targetRect.top + targetRect.height / 2);
+      const sx = Math.max(0.1, curRect.width / targetRect.width);
+      const sy = Math.max(0.1, curRect.height / targetRect.height);
+      lbImg.style.transition = "transform 0.26s cubic-bezier(0.4, 0, 0.2, 1)";
+      lbImg.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
+    }
+    setTimeout(() => {
+      lb.classList.add("hidden");
+      if (lbImg) lbImg.style.transform = "";
+    }, 250);
+  }
 
   const state = {
     lang: localStorage.getItem("kora_lang") || "fr",
@@ -158,7 +278,7 @@
     document.documentElement.setAttribute("data-theme", state.theme);
     const isDark = state.theme === "dark";
     document.querySelectorAll(".theme-icon").forEach((el) => {
-      el.innerHTML = isDark ? ICON_SUN : ICON_MOON;
+      morphIcon(el, isDark ? ICON_SUN : ICON_MOON);
     });
     document.querySelectorAll('[data-i18n="toggle_theme_label"]').forEach((el) => {
       el.textContent = isDark ? t("theme_to_light") : t("theme_to_dark");
@@ -223,6 +343,9 @@
     $("ds-api-token").placeholder = data.data_source.config.has_api_token
       ? t("saved_hint_token")
       : "Token / Bearer key";
+    $("ds-sql-url").placeholder = data.data_source.config.has_sql_url
+      ? t("saved_hint_token")
+      : "postgresql://readonly:***@host:5432/db";
     const playersLabel = `${Number(data.data_source.players_loaded || 0).toLocaleString(isEn ? "en-US" : "fr-FR")} ${isEn ? "players" : "joueurs"}`;
     $("csv-loaded-info").textContent = playersLabel;
     const loadedPill = $("csv-loaded-pill");
@@ -310,6 +433,12 @@
 
   async function loadAdminUsers() {
     if (!state.user || state.user.role !== "group_admin") return;
+    const tbody = $("users-table-body");
+    if (tbody && !state.adminUsersData) {
+      tbody.innerHTML = Array.from({ length: 3 })
+        .map(() => '<tr><td colspan="5"><div class="skeleton-cell"></div></td></tr>')
+        .join("");
+    }
     try {
       const data = await apiFetch("/api/v1/admin/users");
       state.adminUsersData = data;
@@ -418,6 +547,29 @@
         }
       });
 
+      const resetPwBtn = document.createElement("button");
+      resetPwBtn.type = "button";
+      resetPwBtn.className = "btn-outline xs";
+      resetPwBtn.textContent = t("action_reset_pw");
+      resetPwBtn.addEventListener("click", async () => {
+        const nextPw = window.prompt(t("prompt_new_password"));
+        if (nextPw === null) return;
+        if (nextPw.length < 8) {
+          showToast(t("password_too_short"), true);
+          return;
+        }
+        try {
+          await apiFetch(`/api/v1/admin/users/${usr.id}/password`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ new_password: nextPw }),
+          });
+          showToast(t("toast_password_reset"));
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "btn-danger-ghost";
@@ -434,6 +586,7 @@
         }
       });
 
+      actWrap.appendChild(resetPwBtn);
       actWrap.appendChild(toggleBtn);
       actWrap.appendChild(delBtn);
       tdActions.appendChild(actWrap);
@@ -501,7 +654,13 @@
     $("ds-api-token").placeholder = data.data_source.config.has_api_token
       ? t("saved_hint_token")
       : "Token / Bearer key";
-    $("ds-sql-url").value = data.data_source.config.sql_url || "";
+    $("ds-sql-url").placeholder = data.data_source.config.has_sql_url
+      ? t("saved_hint_token")
+      : "postgresql://readonly:***@host:5432/db";
+    $("ds-sql-url").value = "";
+    $("ds-sql-url").placeholder = data.data_source.config.has_sql_url
+      ? t("saved_hint_token")
+      : "postgresql://readonly:***@host:5432/db";
     $("ds-sql-view").value = data.data_source.config.sql_view || "v_kora_players_daily";
     $("ds-webhook-url").value = `${window.location.origin}/api/v1/workspace/${data.tenant_slug}/events/webhook`;
     $("csv-loaded-info").textContent = `${data.data_source.players_loaded} ${state.lang === "en" ? "players loaded" : "joueurs chargés"}`;
@@ -657,9 +816,10 @@
         <p data-i18n="welcome_desc">${t("welcome_desc")}</p>
       </div>
     `;
+    syncQuickChipsHick();
   }
 
-  function appendMessage(msg) {
+  function appendMessage(msg, { animateReveal = false } = {}) {
     const box = $("chat-messages");
     const welcome = box.querySelector(".welcome-box");
     if (welcome) welcome.remove();
@@ -674,7 +834,7 @@
       row.appendChild(bubble);
     } else {
       const block = document.createElement("div");
-      block.className = "ai-block";
+      block.className = "ai-block" + (animateReveal ? " mask-reveal" : "");
 
       const author = document.createElement("div");
       author.className = "ai-author";
@@ -765,24 +925,31 @@
 
     box.appendChild(row);
     box.scrollTop = box.scrollHeight;
+    syncQuickChipsHick();
   }
 
   async function sendChatMessage(text) {
     const clean = (text || "").trim();
     if (!clean || state.isSending || !state.activeSlug) return;
     state.isSending = true;
-    $("chat-send-btn").disabled = true;
+    setButtonBusy($("chat-send-btn"), true);
 
     appendMessage({ role: "user", content: clean });
     const chatInp = $("chat-input");
     chatInp.value = "";
     chatInp.style.height = "auto";
 
+    // Seuil de Doherty : feedback riche immédiat (< 16 ms) + progression des étapes
     const typing = document.createElement("div");
-    typing.className = "typing-pill";
-    typing.textContent = t("thinking");
+    typing.className = "doherty-thinking mask-reveal";
+    typing.innerHTML =
+      `<div class="doherty-head"><span class="doherty-spinner"></span><span class="doherty-label">${escapeHtml(t("doherty_step_1"))}</span></div>` +
+      `<div class="doherty-bars"><div class="doherty-bar mid"></div><div class="doherty-bar short"></div></div>`;
     $("chat-messages").appendChild(typing);
     $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
+    const stepLabel = typing.querySelector(".doherty-label");
+    const tStep2 = setTimeout(() => { if (stepLabel) stepLabel.textContent = t("doherty_step_2"); }, 1200);
+    const tStep3 = setTimeout(() => { if (stepLabel) stepLabel.textContent = t("doherty_step_3"); }, 3400);
 
     try {
       const resp = await apiFetch(`/api/v1/workspace/${state.activeSlug}/chat/message`, {
@@ -794,20 +961,25 @@
           language: state.lang,
         }),
       });
+      clearTimeout(tStep2);
+      clearTimeout(tStep3);
       typing.remove();
       state.activeThreadId = resp.thread_id;
-      appendMessage(resp.message);
+      appendMessage(resp.message, { animateReveal: true });
       if (resp.deliverables) {
         renderDeliverables(resp.deliverables);
         setRightCollapsed(false);
+        triggerConfirmPulse($("poster-preview-box"), "teal");
       }
       await loadThreads();
     } catch (err) {
+      clearTimeout(tStep2);
+      clearTimeout(tStep3);
       typing.remove();
       showToast(err.message, true);
     } finally {
       state.isSending = false;
-      $("chat-send-btn").disabled = false;
+      setButtonBusy($("chat-send-btn"), false);
     }
   }
 
@@ -823,6 +995,12 @@
     $("deliverables-content").classList.remove("hidden");
 
     const ts = Date.now();
+    const previewBox = $("poster-preview-box");
+    if (previewBox) {
+      previewBox.classList.remove("mask-reveal");
+      void previewBox.offsetWidth;
+      previewBox.classList.add("mask-reveal");
+    }
     $("poster-img").src = `${del.poster_url}?t=${ts}`;
     $("poster-meta-title").textContent = del.title || "";
     $("sms-textarea").value = del.sms_text || "";
@@ -862,11 +1040,24 @@
 
     $("toggle-pw-btn").addEventListener("click", () => {
       const inp = $("login-password");
-      inp.type = inp.type === "password" ? "text" : "password";
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      morphIcon($("toggle-pw-btn"), show ? ICON_EYE_OFF : ICON_EYE_OPEN);
     });
     $("toggle-new-user-pw-btn").addEventListener("click", () => {
       const inp = $("new-user-password");
-      inp.type = inp.type === "password" ? "text" : "password";
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      morphIcon($("toggle-new-user-pw-btn"), show ? ICON_EYE_OFF : ICON_EYE_OPEN);
+    });
+    const posterImgEl = $("poster-img");
+    if (posterImgEl) posterImgEl.addEventListener("click", () => openPosterZoom(posterImgEl));
+    const lbEl = $("poster-lightbox");
+    if (lbEl) lbEl.addEventListener("click", closePosterZoom);
+    const lbCloseEl = $("poster-lightbox-close");
+    if (lbCloseEl) lbCloseEl.addEventListener("click", (ev) => { ev.stopPropagation(); closePosterZoom(); });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") closePosterZoom();
     });
     $("new-user-role").addEventListener("change", syncNewUserTenantField);
     $("forgot-pw-btn").addEventListener("click", () => $("forgot-modal").classList.remove("hidden"));
@@ -875,7 +1066,7 @@
     $("login-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       $("login-error").classList.add("hidden");
-      $("login-submit-btn").disabled = true;
+      setButtonBusy($("login-submit-btn"), true);
       try {
         const res = await apiFetch("/api/v1/auth/login", {
           method: "POST",
@@ -894,7 +1085,7 @@
         $("login-error").textContent = err.message || t("login_failed");
         $("login-error").classList.remove("hidden");
       } finally {
-        $("login-submit-btn").disabled = false;
+        setButtonBusy($("login-submit-btn"), false);
       }
     });
 
@@ -937,13 +1128,14 @@
         });
         $("create-user-form").reset();
         syncNewUserTenantField();
+        triggerConfirmPulse(submitBtn, "teal");
         showToast(t("toast_user_created"));
         await loadAdminUsers();
       } catch (err) {
         errBox.textContent = err.message;
         errBox.classList.remove("hidden");
       } finally {
-        submitBtn.disabled = false;
+        setButtonBusy(submitBtn, false);
       }
     });
     $("new-chat-btn").addEventListener("click", () => {
@@ -1042,11 +1234,18 @@
       $("sms-char-count").textContent = `${ev.target.value.length} ${t("chars_unit")}`;
     });
     $("sms-copy-btn").addEventListener("click", async () => {
+      const copyBtn = $("sms-copy-btn");
       await navigator.clipboard.writeText($("sms-textarea").value || "");
+      const originalText = copyBtn.textContent;
+      copyBtn.innerHTML = ICON_CHECK + " " + escapeHtml(t("copied_short"));
+      triggerConfirmPulse(copyBtn, "teal");
       showToast(t("toast_sms_copied"));
+      setTimeout(() => { copyBtn.textContent = originalText; }, 1600);
     });
     $("sms-save-btn").addEventListener("click", async () => {
       if (!state.deliverables) return;
+      const saveBtn = $("sms-save-btn");
+      setButtonBusy(saveBtn, true);
       try {
         const newSms = $("sms-textarea").value;
         await apiFetch(
@@ -1059,23 +1258,31 @@
         );
         state.deliverables.sms_text = newSms;
         $("sms-mini-text").textContent = newSms;
+        triggerConfirmPulse(saveBtn, "teal");
         showToast(t("toast_sms_saved"));
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        setButtonBusy(saveBtn, false);
       }
     });
 
     $("send-pack-email-btn").addEventListener("click", async () => {
       if (!state.deliverables) return;
+      const mailBtn = $("send-pack-email-btn");
+      setButtonBusy(mailBtn, true);
       try {
         const res = await apiFetch(`/api/v1/workspace/${state.activeSlug}/email-schedules/send-now`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ campaign_id: state.deliverables.campaign_id }),
         });
+        triggerConfirmPulse(mailBtn, "teal");
         showToast(res.message || t("toast_email_sent"));
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        setButtonBusy(mailBtn, false);
       }
     });
 
@@ -1107,6 +1314,8 @@
     });
 
     $("save-settings-btn").addEventListener("click", async () => {
+      const saveBtn = $("save-settings-btn");
+      setButtonBusy(saveBtn, true);
       try {
         const oddsRadio = document.querySelector('input[name="odds_mode"]:checked');
         const payments = $("set-payments")
@@ -1138,25 +1347,33 @@
           }),
         });
         await loadSettings();
+        triggerConfirmPulse(saveBtn, "teal");
         showToast(t("toast_settings_saved"));
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        setButtonBusy(saveBtn, false);
       }
     });
 
     $("test-source-btn").addEventListener("click", async () => {
+      const testBtn = $("test-source-btn");
       const pill = $("test-source-status");
       pill.classList.remove("hidden", "err");
       pill.textContent = "…";
+      setButtonBusy(testBtn, true);
       try {
         const res = await apiFetch(`/api/v1/workspace/${state.activeSlug}/settings/test-connection`, {
           method: "POST",
         });
         pill.textContent = (res.connected ? "● " : "× ") + res.message;
         pill.classList.toggle("err", !res.connected);
+        if (res.connected) triggerConfirmPulse(pill, "teal");
       } catch (err) {
         pill.textContent = "× " + err.message;
         pill.classList.add("err");
+      } finally {
+        setButtonBusy(testBtn, false);
       }
     });
 
@@ -1222,6 +1439,10 @@
     applyLang();
     applySidebarsState();
     bindEvents();
+    ["chat-messages", "right-pane", "view-settings", "view-users"].forEach((id) => {
+      attachElasticOverscroll($(id));
+    });
+    document.querySelectorAll(".sb-threads-wrap").forEach(attachElasticOverscroll);
     try {
       const me = await apiFetch("/api/v1/auth/me");
       state.user = me;

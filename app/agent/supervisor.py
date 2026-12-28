@@ -659,31 +659,115 @@ def get_agent_run_detail(db_target: str | Path, tenant_slug: str, run_id: str) -
     }
 
 
+_WEEKDAY_MAP = {
+    "lundi": 0, "monday": 0, "mon": 0, "lun": 0,
+    "mardi": 1, "tuesday": 1, "tue": 1, "mar": 1,
+    "mercredi": 2, "wednesday": 2, "wed": 2, "mer": 2,
+    "jeudi": 3, "thursday": 3, "thu": 3, "jeu": 3,
+    "vendredi": 4, "friday": 4, "fri": 4, "ven": 4,
+    "samedi": 5, "saturday": 5, "sat": 5, "sam": 5,
+    "dimanche": 6, "sunday": 6, "sun": 6, "dim": 6,
+}
+
+
+def _is_schedule_due(
+    schedule_frequency: str,
+    schedule_day: str,
+    schedule_time: str,
+    now_utc: datetime,
+) -> tuple[bool, str]:
+    """Vérifie si le créneau planifié dans `tenant_settings` est atteint et renvoie sa clé d'idempotence."""
+    freq = (schedule_frequency or "weekly").strip().lower()
+    raw_time = (schedule_time or "14:00").strip()
+    try:
+        hour_str, minute_str = raw_time.split(":", 1)
+        target_hour = max(0, min(23, int(hour_str)))
+        target_minute = max(0, min(59, int(minute_str)))
+    except ValueError:
+        target_hour, target_minute = 14, 0
+
+    current_minutes = now_utc.hour * 60 + now_utc.minute
+    target_minutes = target_hour * 60 + target_minute
+    time_reached = current_minutes >= target_minutes
+
+    if freq == "daily":
+        return time_reached, now_utc.strftime("%Y-%m-%d")
+
+    if freq == "monthly":
+        period_key = now_utc.strftime("%Y-%m")
+        return (now_utc.day == 1 and time_reached), period_key
+
+    # Par défaut : weekly (clé ISO semaine YYYY-Www → zéro envoi en double dans la même semaine).
+    iso_year, iso_week, _ = now_utc.isocalendar()
+    period_key = f"{iso_year}-W{iso_week:02d}"
+    day_clean = (schedule_day or "Vendredi").strip().lower().rstrip(".")
+    target_weekday = _WEEKDAY_MAP.get(day_clean, 4)
+    return (now_utc.weekday() == target_weekday and time_reached), period_key
+
+
 def run_autonomous_sweep(
     db_target: str | Path,
     settings: Settings | None = None,
     *,
     dry_run: bool = False,
-    language: str = "fr",
+    language: str | None = None,
     exports_root: Path | None = None,
+    respect_schedule: bool = True,
+    now_utc: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Balaye toutes les plateformes actives et exécute l'agent autonome sur chacune."""
+    """Balaye les plateformes actives en respectant strictement `tenant_settings`."""
+    current_utc = now_utc or datetime.now(timezone.utc)
+    if current_utc.tzinfo is None:
+        current_utc = current_utc.replace(tzinfo=timezone.utc)
+
     with get_connection(db_target) as conn:
         tenants = conn.execute(
-            "SELECT slug FROM tenants WHERE is_active = 1 ORDER BY slug ASC"
+            """
+            SELECT
+                t.slug,
+                ts.autonomous_enabled,
+                ts.schedule_frequency,
+                ts.schedule_day,
+                ts.schedule_time,
+                ts.default_language,
+                ts.odds_mode
+            FROM tenants t
+            LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
+            WHERE t.is_active = 1
+            ORDER BY t.slug ASC
+            """
         ).fetchall()
 
     results: list[dict[str, Any]] = []
     for row in tenants:
         slug = str(row["slug"])
+        rec = dict(row)
+        autonomous_enabled = True if rec.get("autonomous_enabled") is None else bool(rec["autonomous_enabled"])
+        if not autonomous_enabled:
+            results.append({"tenant_slug": slug, "status": "skipped_paused"})
+            continue
+
+        sched_freq = str(rec.get("schedule_frequency") or "weekly")
+        sched_day = str(rec.get("schedule_day") or "Vendredi")
+        sched_time = str(rec.get("schedule_time") or "14:00")
+        is_due, period_key = _is_schedule_due(sched_freq, sched_day, sched_time, current_utc)
+        if respect_schedule and not is_due:
+            results.append({"tenant_slug": slug, "status": "skipped_not_due"})
+            continue
+
+        effective_lang = language or str(rec.get("default_language") or "fr")
+        refresh_sports = str(rec.get("odds_mode") or "eco") == "full"
+        idempotency_key = f"{slug}:{period_key}:scheduler"
         try:
             res = run_autonomous_agent_cycle(
                 db_target=db_target,
                 tenant_slug=slug,
                 req=AgentRunRequest(
                     trigger_source="scheduler",
-                    language="en" if language == "en" else "fr",
+                    language="en" if effective_lang == "en" else "fr",
                     dry_run=dry_run,
+                    idempotency_key=idempotency_key,
+                    refresh_sports=refresh_sports,
                 ),
                 settings=settings,
                 exports_root=exports_root,
