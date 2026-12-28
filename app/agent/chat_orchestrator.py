@@ -710,13 +710,22 @@ def handle_chat_message(
             }
         )
         qa_label = f"QA {qa_score}/100" if qa_score is not None else "OK"
-        steps.append(
-            {
-                "label": f"4-piece pack ready · {qa_label}" if is_en else f"Pack 4 pièces prêt · {qa_label}",
-                "meta": "Poster · SMS · PDF · Excel" if is_en else "Affiche · SMS · PDF · Excel",
-                "done": bool(campaign_id),
-            }
-        )
+        if campaign_id:
+            steps.append(
+                {
+                    "label": f"Campaign pack ready · {qa_label}" if is_en else f"Pack prêt · {qa_label}",
+                    "meta": "Poster · SMS · Excel" if is_en else "Affiche · SMS · Excel",
+                    "done": True,
+                }
+            )
+        else:
+            steps.append(
+                {
+                    "label": "Campaign failed" if is_en else "Échec de préparation",
+                    "meta": "Retry after data import" if is_en else "Importer les données joueurs",
+                    "done": False,
+                }
+            )
         if campaign_id:
             reply_parts.append(
                 "Nothing has been sent automatically. Preview the pack on the right, download it locally, or click **Receive by email**."

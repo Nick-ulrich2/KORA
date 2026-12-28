@@ -23,7 +23,11 @@ from app.core.config import PROJECT_ROOT
 from app.db.database import get_connection
 from app.routers.deps import AUTH_COOKIE_NAME, AppRuntime
 from app.services.auth_service import AuthError
-from app.services.churn_service import import_tenant_players_csv, resolve_tenant_dataset_path
+from app.services.churn_service import (
+    import_tenant_players_csv,
+    resolve_tenant_dataset_path,
+    train_tenant_churn,
+)
 from app.services.collector_service import CollectorError
 from app.services.email_service import list_email_schedules
 from app.services.plan_service import (
@@ -468,7 +472,23 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
             )
         result = import_tenant_players_csv(runtime.active_db_url, clean_slug, raw_bytes)
         players_count = sync_tenant_player_profiles(runtime.active_db_url, clean_slug, force=True)
-        return {**result, "profiles_synced": players_count}
+        churn_trained = False
+        churn_error = None
+        try:
+            train_tenant_churn(
+                runtime.active_db_url,
+                clean_slug,
+                models_dir=runtime.models_dir_override,
+            )
+            churn_trained = True
+        except Exception as exc:
+            churn_error = str(exc)
+        return {
+            **result,
+            "profiles_synced": players_count,
+            "churn_trained": churn_trained,
+            "churn_error": churn_error,
+        }
 
     @router.post("/api/v1/workspace/{slug}/events/webhook")
     async def ingest_workspace_webhook_events(
