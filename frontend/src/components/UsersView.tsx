@@ -1,17 +1,20 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, PanelLeft, Plus } from "lucide-react";
+import { Eye, EyeOff, Menu, PanelLeft, Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type { AdminUsersPayload, Lang, UserOut, UserRole } from "@/lib/types";
 import { MorphIcon, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function UsersView({
   lang,
   currentUser,
   leftCollapsed,
   onExpandLeft,
+  onOpenMobileMenu,
   onToast,
   onUnauthorized,
 }: {
@@ -19,6 +22,7 @@ export function UsersView({
   currentUser: UserOut;
   leftCollapsed: boolean;
   onExpandLeft: () => void;
+  onOpenMobileMenu: () => void;
   onToast: (msg: string, isError?: boolean) => void;
   onUnauthorized: () => void;
 }) {
@@ -30,11 +34,23 @@ export function UsersView({
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [nameTouched, setNameTouched] = useState(false);
+  const [emailTouched, setEmailTouched] = useState(false);
+  const [recentEmail, setRecentEmail] = useState<string | null>(null);
   const [showPw, setShowPw] = useState(false);
   const [role, setRole] = useState<UserRole>("brand_manager");
   const [tenantSlug, setTenantSlug] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formErr, setFormErr] = useState("");
+
+  const existingEmails = new Set((data?.users || []).map((u) => u.email.toLowerCase()));
+  const cleanName = fullName.trim();
+  const cleanEmail = email.trim().toLowerCase();
+  const nameValid = cleanName.length >= 2;
+  const emailFormatValid = EMAIL_RE.test(cleanEmail);
+  const emailDuplicate = emailFormatValid && existingEmails.has(cleanEmail);
+  const pwValid = password.length >= 8;
+  const canCreate = nameValid && emailFormatValid && !emailDuplicate && pwValid;
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -57,17 +73,21 @@ export function UsersView({
 
   const handleCreate = async (ev: React.FormEvent) => {
     ev.preventDefault();
+    setNameTouched(true);
+    setEmailTouched(true);
     setFormErr("");
+    if (!canCreate) return;
     setSubmitting(true);
     try {
+      const createdEmail = cleanEmail;
       await apiFetch(
         "/api/v1/admin/users",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            full_name: fullName.trim(),
-            email: email.trim(),
+            full_name: cleanName,
+            email: createdEmail,
             password,
             role,
             tenant_slug: role === "group_admin" ? null : tenantSlug,
@@ -78,7 +98,11 @@ export function UsersView({
       setFullName("");
       setEmail("");
       setPassword("");
+      setNameTouched(false);
+      setEmailTouched(false);
       setRole("brand_manager");
+      setRecentEmail(createdEmail);
+      window.setTimeout(() => setRecentEmail(null), 2600);
       triggerConfirmPulse(submitBtnRef.current, "teal");
       onToast(tr(lang, "toast_user_created"));
       await loadUsers();
@@ -155,8 +179,16 @@ export function UsersView({
     <main id="view-users" className="settings-screen" ref={scrollRef}>
       <div className="settings-header">
         <div className="settings-title-wrap">
+          <button
+            type="button"
+            className="icon-btn mobile-menu-btn"
+            onClick={onOpenMobileMenu}
+            aria-label={tr(lang, "open_menu")}
+          >
+            <Menu size={18} />
+          </button>
           {leftCollapsed && (
-            <button type="button" className="icon-btn" onClick={onExpandLeft} aria-label="Ouvrir le menu">
+            <button type="button" className="icon-btn desktop-only-btn" onClick={onExpandLeft} aria-label={tr(lang, "open_menu")}>
               <PanelLeft size={18} />
             </button>
           )}
@@ -171,7 +203,7 @@ export function UsersView({
       <div className="users-grid mask-reveal">
         <div className="s-card">
           <h2>{tr(lang, "users_create_card")}</h2>
-          <form id="create-user-form" onSubmit={handleCreate} autoComplete="off">
+          <form id="create-user-form" onSubmit={handleCreate} autoComplete="off" noValidate>
             <div className="field">
               <label htmlFor="new-user-name">{tr(lang, "user_fullname")}</label>
               <input
@@ -180,10 +212,16 @@ export function UsersView({
                 required
                 minLength={2}
                 maxLength={100}
+                className={nameTouched && !nameValid ? "input-error" : nameValid ? "input-ok" : undefined}
+                aria-invalid={nameTouched && !nameValid}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
+                onBlur={() => setNameTouched(true)}
                 placeholder="Ex : Marie Nguemo"
               />
+              {nameTouched && !nameValid && (
+                <span className="field-hint-err" role="alert">{tr(lang, "val_name_short")}</span>
+              )}
             </div>
 
             <div className="field">
@@ -192,10 +230,25 @@ export function UsersView({
                 id="new-user-email"
                 type="email"
                 required
+                className={
+                  emailTouched && (!emailFormatValid || emailDuplicate)
+                    ? "input-error"
+                    : emailFormatValid && !emailDuplicate
+                    ? "input-ok"
+                    : undefined
+                }
+                aria-invalid={emailTouched && (!emailFormatValid || emailDuplicate)}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                onBlur={() => setEmailTouched(true)}
                 placeholder="marie@plateforme.com"
               />
+              {emailTouched && !emailFormatValid && (
+                <span className="field-hint-err" role="alert">{tr(lang, "val_email_invalid")}</span>
+              )}
+              {emailDuplicate && (
+                <span className="field-hint-err" role="alert">{tr(lang, "val_email_exists")}</span>
+              )}
             </div>
 
             <div className="field">
@@ -207,6 +260,8 @@ export function UsersView({
                   required
                   minLength={8}
                   maxLength={128}
+                  className={password.length > 0 && !pwValid ? "input-error" : pwValid ? "input-ok" : undefined}
+                  aria-invalid={password.length > 0 && !pwValid}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
@@ -222,7 +277,9 @@ export function UsersView({
                   </MorphIcon>
                 </button>
               </div>
-              <span className="helper-text">{tr(lang, "user_password_hint")}</span>
+              <span className={pwValid ? "field-hint-ok" : password.length > 0 ? "field-hint-err" : "helper-text"}>
+                {`${Math.min(password.length, 8)} / 8 ${tr(lang, "chars_unit")} · ${tr(lang, "user_password_hint")}`}
+              </span>
             </div>
 
             <div className="field">
@@ -262,7 +319,7 @@ export function UsersView({
               type="submit"
               id="create-user-submit-btn"
               className={`btn-primary full ${submitting ? "is-busy" : ""}`}
-              disabled={submitting}
+              disabled={submitting || !canCreate}
             >
               <Plus size={14} />
               <span>{tr(lang, "user_create_btn")}</span>
@@ -297,8 +354,9 @@ export function UsersView({
                 ) : (
                   users.map((usr) => {
                     const isSelf = usr.id === currentUser.id;
+                    const isRecent = recentEmail !== null && usr.email.toLowerCase() === recentEmail;
                     return (
-                      <tr key={usr.id}>
+                      <tr key={usr.id} className={isRecent ? "row-highlight" : undefined}>
                         <td>
                           <div className="user-cell-name">
                             {usr.full_name}
@@ -339,6 +397,7 @@ export function UsersView({
                             >
                               {usr.is_active ? tr(lang, "action_disable") : tr(lang, "action_enable")}
                             </button>
+                            <span className="action-divider" aria-hidden="true" />
                             <button
                               type="button"
                               className="btn-danger-ghost"

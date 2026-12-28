@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
+import { CookieBanner } from "@/components/CookieBanner";
 import "./globals.css";
 
 const inter = Inter({
@@ -8,11 +9,42 @@ const inter = Inter({
   variable: "--font-inter",
 });
 
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://kora.vercel.app";
+
 export const metadata: Metadata = {
-  title: "Kora V3 — Assistant Marketing IA",
-  description: "Plateforme IA marketing multi-marques pour les sites de paris sportifs.",
+  metadataBase: new URL(siteUrl),
+  title: {
+    default: "Kora V3 — Assistant Marketing iGaming",
+    template: "%s · Kora V3",
+  },
+  description:
+    "Espace multi-plateformes pour interroger vos données joueurs en lecture seule et préparer vos campagnes marketing.",
   icons: {
     icon: "/kora_favicon.png",
+    apple: "/kora_favicon.png",
+  },
+  openGraph: {
+    type: "website",
+    locale: "fr_FR",
+    siteName: "Kora V3",
+    title: "Kora V3 — Assistant Marketing iGaming",
+    description:
+      "Espace multi-plateformes pour interroger vos données joueurs en lecture seule et préparer vos campagnes marketing.",
+    images: [
+      {
+        url: "/og-preview.png",
+        width: 1200,
+        height: 630,
+        alt: "Kora V3 — Assistant Marketing iGaming",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Kora V3 — Assistant Marketing iGaming",
+    description:
+      "Espace multi-plateformes pour interroger vos données joueurs en lecture seule et préparer vos campagnes marketing.",
+    images: ["/og-preview.png"],
   },
 };
 
@@ -23,7 +55,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="fr" data-theme="dark" suppressHydrationWarning>
-      <body className={inter.variable}>{children}</body>
+      <body className={inter.variable}>
+        {children}
+        <CookieBanner />
+      </body>
     </html>
   );
 }

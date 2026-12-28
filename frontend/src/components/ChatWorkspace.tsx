@@ -8,6 +8,7 @@ import {
   Download,
   Image as ImageIcon,
   Mail,
+  Menu,
   PanelLeft,
   PanelRight,
   Pencil,
@@ -111,7 +112,10 @@ export function ChatWorkspace({
   isSending,
   leftCollapsed,
   rightCollapsed,
+  hasUnreadDeliverables,
+  contextFlash,
   onExpandLeft,
+  onOpenMobileMenu,
   onToggleRight,
   onCloseRight,
   onSendMessage,
@@ -127,7 +131,10 @@ export function ChatWorkspace({
   isSending: boolean;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
+  hasUnreadDeliverables?: boolean;
+  contextFlash?: boolean;
   onExpandLeft: () => void;
+  onOpenMobileMenu: () => void;
   onToggleRight: () => void;
   onCloseRight: () => void;
   onSendMessage: (text: string) => Promise<void>;
@@ -264,31 +271,42 @@ export function ChatWorkspace({
   return (
     <div id="view-chat" className="chat-workspace">
       <main className="chat-col">
-        <header className="chat-header">
+        <header className={`chat-header ${contextFlash ? "context-flash" : ""}`}>
           <div className="chat-header-title">
+            <button
+              type="button"
+              className="icon-btn mobile-menu-btn"
+              onClick={onOpenMobileMenu}
+              aria-label={tr(lang, "open_menu")}
+            >
+              <Menu size={17} />
+            </button>
             {leftCollapsed && (
               <button
                 type="button"
-                className="icon-btn"
+                className="icon-btn desktop-only-btn"
                 onClick={onExpandLeft}
-                aria-label="Ouvrir le menu"
+                aria-label={tr(lang, "open_menu")}
               >
                 <PanelLeft size={17} />
               </button>
             )}
             <span className="dot-teal" />
-            <span>{`Kora V3 · ${settings?.tenant_name || activeSlug}`}</span>
+            <span className="chat-header-name">{`Kora V3 · ${settings?.tenant_name || activeSlug}`}</span>
           </div>
           <div className="chat-header-right">
             <span className="mode-badge">{tr(lang, "readonly_sql_badge")}</span>
             <button
               type="button"
               id="toggle-right-btn"
-              className="header-toggle-btn"
+              className={`header-toggle-btn ${hasUnreadDeliverables ? "has-unread" : ""}`}
               onClick={onToggleRight}
             >
               <PanelRight size={14} />
               <span>{tr(lang, "deliverables_btn")}</span>
+              {hasUnreadDeliverables && (
+                <span className="badge-dot" title={tr(lang, "new_pack_badge")} aria-label={tr(lang, "new_pack_badge")} />
+              )}
             </button>
           </div>
         </header>
@@ -298,6 +316,13 @@ export function ChatWorkspace({
             <div className="welcome-box">
               <h2>{tr(lang, "welcome_title")}</h2>
               <p>{tr(lang, "welcome_desc")}</p>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void onSendMessage(tr(lang, "prompt_chip_campaign"))}
+              >
+                {tr(lang, "welcome_cta")}
+              </button>
             </div>
           ) : (
             messages.map((msg, idx) => (
@@ -324,33 +349,45 @@ export function ChatWorkspace({
                       </div>
                     )}
 
-                    {msg.rows && msg.rows.length > 0 && typeof msg.rows[0] === "object" && (
-                      <div className="data-table-wrap">
-                        <table className="data-table">
-                          <thead>
-                            <tr>
-                              {Object.keys(msg.rows[0]).map((c) => (
-                                <th key={c}>{c.replace(/_/g, " ")}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {msg.rows.slice(0, 10).map((r, ri) => (
-                              <tr key={ri}>
-                                {Object.keys(msg.rows![0]).map((c) => {
-                                  const val = r[c];
-                                  return (
-                                    <td key={c}>
-                                      {val === null || val === undefined ? "—" : String(val)}
-                                    </td>
-                                  );
-                                })}
+                    {msg.rows && msg.rows.length > 0 && typeof msg.rows[0] === "object" && (() => {
+                      const cols = Object.keys(msg.rows[0]);
+                      const isNumericCol = (col: string) =>
+                        msg.rows!.slice(0, 10).every((row) => {
+                          const v = row[col];
+                          if (v === null || v === undefined || v === "") return true;
+                          return typeof v === "number" || /^-?\d+(?:[.,]\d+)?%?$/.test(String(v).trim());
+                        });
+                      const numericSet = new Set(cols.filter(isNumericCol));
+                      return (
+                        <div className="data-table-wrap">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                {cols.map((c) => (
+                                  <th key={c} className={numericSet.has(c) ? "num-col" : undefined}>
+                                    {c.replace(/_/g, " ")}
+                                  </th>
+                                ))}
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
+                            </thead>
+                            <tbody>
+                              {msg.rows.slice(0, 10).map((r, ri) => (
+                                <tr key={ri}>
+                                  {cols.map((c) => {
+                                    const val = r[c];
+                                    return (
+                                      <td key={c} className={numericSet.has(c) ? "num-col" : undefined}>
+                                        {val === null || val === undefined ? "—" : String(val)}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })()}
 
                     {msg.steps && msg.steps.length > 0 && (
                       <div className="checklist-card">
@@ -504,7 +541,7 @@ export function ChatWorkspace({
             <button
               type="button"
               id="try-campaign-chat-btn"
-              className={`btn-primary sm ${isSending ? "is-busy" : ""}`}
+              className={`${!hasConversation ? "btn-outline" : "btn-primary"} sm ${isSending ? "is-busy" : ""}`}
               disabled={isSending}
               onClick={() => void onSendMessage(tr(lang, "prompt_chip_campaign"))}
             >
@@ -562,7 +599,7 @@ export function ChatWorkspace({
                         disabled={savingSms}
                         onClick={handleSaveSms}
                       >
-                        {tr(lang, "save")}
+                        {tr(lang, "save_sms")}
                       </button>
                     </div>
                   </div>
@@ -572,15 +609,6 @@ export function ChatWorkspace({
 
             {rightTab === "files" && (
               <div className="tab-panel mask-reveal" id="panel-files">
-                <div className="file-card">
-                  <div>
-                    <div className="file-title">{tr(lang, "pdf_title")}</div>
-                    <div className="file-sub">{tr(lang, "pdf_sub")}</div>
-                  </div>
-                  <a id="download-pdf-link" className="btn-outline sm" href={deliverables.pdf_url} download>
-                    {tr(lang, "download")}
-                  </a>
-                </div>
                 <div className="file-card">
                   <div>
                     <div className="file-title">{tr(lang, "excel_title")}</div>

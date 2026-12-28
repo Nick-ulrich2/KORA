@@ -1,17 +1,21 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { CampaignPlanWizard } from "@/components/CampaignPlanWizard";
+import { CampaignsView } from "@/components/CampaignsView";
 import { ChatWorkspace } from "@/components/ChatWorkspace";
 import { LoginView } from "@/components/LoginView";
 import { SettingsView } from "@/components/SettingsView";
 import { Sidebar } from "@/components/Sidebar";
 import { UsersView } from "@/components/UsersView";
 import { apiFetch } from "@/lib/api";
+import { tr } from "@/lib/i18n";
 import type {
   ChatMessage,
   ChatThread,
   Deliverables,
   Lang,
+  PlanSummaryPayload,
   SettingsPayload,
   Theme,
   ToastItem,
@@ -27,6 +31,8 @@ export default function HomePage() {
   const [activeSlug, setActiveSlug] = useState("");
   const [activeView, setActiveView] = useState<ViewName>("chat");
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
+  const [planSummary, setPlanSummary] = useState<PlanSummaryPayload | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -34,6 +40,9 @@ export default function HomePage() {
   const [isSending, setIsSending] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [hasUnreadDeliverables, setHasUnreadDeliverables] = useState(false);
+  const [contextFlash, setContextFlash] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const showToast = useCallback((message: string, isError = false) => {
@@ -56,7 +65,11 @@ export default function HomePage() {
     setLang(savedLang === "en" ? "en" : "fr");
     setTheme(savedTheme === "light" ? "light" : "dark");
     setLeftCollapsed(localStorage.getItem("kora_left_collapsed") === "1");
-    setRightCollapsed(localStorage.getItem("kora_right_collapsed") === "1");
+    if (window.innerWidth <= 860) {
+      setRightCollapsed(true);
+    } else {
+      setRightCollapsed(localStorage.getItem("kora_right_collapsed") === "1");
+    }
   }, []);
 
   useEffect(() => {
@@ -95,15 +108,32 @@ export default function HomePage() {
     [handleUnauthorized]
   );
 
+  const loadPlanSummary = useCallback(
+    async (slug: string) => {
+      if (!slug) return;
+      try {
+        const data = await apiFetch<PlanSummaryPayload>(
+          `/api/v1/workspace/${slug}/plan`,
+          {},
+          handleUnauthorized
+        );
+        setPlanSummary(data);
+      } catch {
+        setPlanSummary(null);
+      }
+    },
+    [handleUnauthorized]
+  );
+
   const bootstrapWorkspace = useCallback(
     async (slug: string) => {
       setActiveSlug(slug);
       setActiveThreadId(null);
       setMessages([]);
       setDeliverables(null);
-      await Promise.all([loadSettings(slug), loadThreads(slug)]);
+      await Promise.all([loadSettings(slug), loadThreads(slug), loadPlanSummary(slug)]);
     },
-    [loadSettings, loadThreads]
+    [loadSettings, loadThreads, loadPlanSummary]
   );
 
   useEffect(() => {
@@ -189,8 +219,13 @@ export default function HomePage() {
       setMessages((prev) => [...prev, resp.message]);
       if (resp.deliverables) {
         setDeliverables(resp.deliverables);
-        setRightCollapsed(false);
-        localStorage.setItem("kora_right_collapsed", "0");
+        if (window.innerWidth <= 860) {
+          setHasUnreadDeliverables(true);
+        } else {
+          setRightCollapsed(false);
+          setHasUnreadDeliverables(false);
+          localStorage.setItem("kora_right_collapsed", "0");
+        }
       }
       await loadThreads(activeSlug);
     } catch (err) {
@@ -221,21 +256,26 @@ export default function HomePage() {
   };
   const setRight = (val: boolean) => {
     setRightCollapsed(val);
+    if (!val) setHasUnreadDeliverables(false);
     localStorage.setItem("kora_right_collapsed", val ? "1" : "0");
+  };
+
+  const handleSelectTenant = async (slug: string) => {
+    if (slug === activeSlug) return;
+    setMobileMenuOpen(false);
+    const targetName =
+      settings?.allowed_tenants?.find((tn) => tn.slug === slug)?.name || slug;
+    await bootstrapWorkspace(slug);
+    setHasUnreadDeliverables(false);
+    setContextFlash(true);
+    window.setTimeout(() => setContextFlash(false), 900);
+    showToast(`${tr(lang, "platform_switched")} ${targetName}`);
   };
 
   if (booting) {
     return (
-      <div
-        style={{
-          height: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          background: "var(--bg)",
-        }}
-      >
-        <div className="doherty-spinner" style={{ width: 22, height: 22 }} />
+      <div className="flex h-screen items-center justify-center bg-[var(--bg)]">
+        <div className="doherty-spinner h-6 w-6" />
       </div>
     );
   }
@@ -256,6 +296,13 @@ export default function HomePage() {
         />
       ) : (
         <div id="view-app" className="app-shell">
+          {mobileMenuOpen && (
+            <div
+              className="mobile-backdrop"
+              aria-hidden="true"
+              onClick={() => setMobileMenuOpen(false)}
+            />
+          )}
           <Sidebar
             lang={lang}
             theme={theme}
@@ -263,23 +310,43 @@ export default function HomePage() {
             settings={settings}
             activeSlug={activeSlug}
             activeView={activeView}
+            unreadNotifications={planSummary?.unread_notifications_count || 0}
             threads={threads}
             activeThreadId={activeThreadId}
             collapsed={leftCollapsed}
-            onCollapse={() => setLeft(true)}
-            onSelectTenant={(slug) => void bootstrapWorkspace(slug)}
+            mobileOpen={mobileMenuOpen}
+            onCollapse={() => {
+              if (window.innerWidth <= 860) {
+                setMobileMenuOpen(false);
+              } else {
+                setLeft(true);
+              }
+            }}
+            onSelectTenant={(slug) => void handleSelectTenant(slug)}
             onNewChat={() => {
               setActiveView("chat");
               setActiveThreadId(null);
               setMessages([]);
               setDeliverables(null);
+              setHasUnreadDeliverables(false);
+              setMobileMenuOpen(false);
             }}
-            onOpenThread={(id) => void handleOpenThread(id)}
+            onOpenThread={(id) => {
+              setMobileMenuOpen(false);
+              void handleOpenThread(id);
+            }}
             onDeleteThread={(id) => void handleDeleteThread(id)}
             onSwitchView={(v) => {
               if (v === "users" && user.role !== "group_admin") return;
               setActiveView(v);
-              if (v === "settings") void loadSettings(activeSlug);
+              setMobileMenuOpen(false);
+              if (v === "settings") {
+                void loadSettings(activeSlug);
+                void loadPlanSummary(activeSlug);
+              }
+              if (v === "campaigns") {
+                void loadPlanSummary(activeSlug);
+              }
             }}
             onToggleLang={() => setLang((l) => (l === "fr" ? "en" : "fr"))}
             onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
@@ -296,11 +363,29 @@ export default function HomePage() {
               isSending={isSending}
               leftCollapsed={leftCollapsed}
               rightCollapsed={rightCollapsed}
+              hasUnreadDeliverables={hasUnreadDeliverables}
+              contextFlash={contextFlash}
               onExpandLeft={() => setLeft(false)}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
               onToggleRight={() => setRight(!rightCollapsed)}
               onCloseRight={() => setRight(true)}
               onSendMessage={handleSendMessage}
               onUpdateDeliverables={(del) => setDeliverables(del)}
+              onToast={showToast}
+              onUnauthorized={handleUnauthorized}
+            />
+          )}
+
+          {activeView === "campaigns" && (
+            <CampaignsView
+              lang={lang}
+              activeSlug={activeSlug}
+              planSummary={planSummary}
+              leftCollapsed={leftCollapsed}
+              onExpandLeft={() => setLeft(false)}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onOpenWizard={() => setWizardOpen(true)}
+              onReloadPlan={() => loadPlanSummary(activeSlug)}
               onToast={showToast}
               onUnauthorized={handleUnauthorized}
             />
@@ -311,9 +396,15 @@ export default function HomePage() {
               lang={lang}
               activeSlug={activeSlug}
               settings={settings}
+              planSummary={planSummary}
               leftCollapsed={leftCollapsed}
+              contextFlash={contextFlash}
               onExpandLeft={() => setLeft(false)}
-              onReloadSettings={() => loadSettings(activeSlug)}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onOpenWizard={() => setWizardOpen(true)}
+              onReloadSettings={async () => {
+                await Promise.all([loadSettings(activeSlug), loadPlanSummary(activeSlug)]);
+              }}
               onDeliverablesReady={(del) => {
                 setDeliverables(del);
                 setActiveView("chat");
@@ -330,12 +421,27 @@ export default function HomePage() {
               currentUser={user}
               leftCollapsed={leftCollapsed}
               onExpandLeft={() => setLeft(false)}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
               onToast={showToast}
               onUnauthorized={handleUnauthorized}
             />
           )}
         </div>
       )}
+
+      <CampaignPlanWizard
+        open={wizardOpen}
+        lang={lang}
+        activeSlug={activeSlug}
+        settings={settings}
+        initialPlan={planSummary?.active_plan || null}
+        onClose={() => setWizardOpen(false)}
+        onSaved={async () => {
+          await Promise.all([loadSettings(activeSlug), loadPlanSummary(activeSlug)]);
+        }}
+        onToast={showToast}
+        onUnauthorized={handleUnauthorized}
+      />
 
       <div className="toast-container">
         {toasts.map((toast) => (

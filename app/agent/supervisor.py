@@ -720,6 +720,19 @@ def run_autonomous_sweep(
     if current_utc.tzinfo is None:
         current_utc = current_utc.replace(tzinfo=timezone.utc)
 
+    try:
+        from app.services.plan_service import evaluate_due_campaign_plans
+
+        evaluate_due_campaign_plans(
+            db_target,
+            settings=settings,
+            now_utc=current_utc,
+            send_emails=not dry_run,
+            exports_root=exports_root,
+        )
+    except Exception:
+        logger.exception("Erreur lors de l'évaluation des plans d'objectifs arrivés à échéance")
+
     with get_connection(db_target) as conn:
         tenants = conn.execute(
             """

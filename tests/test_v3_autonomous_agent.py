@@ -113,6 +113,8 @@ def _offline_settings() -> Settings:
         unsplash_access_key="",
         gemini_api_key="",
         thesportsdb_api_key="",
+        brevo_api_key="",
+        brevo_sender_email="",
         smtp_host="",
         smtp_user="",
         smtp_password="",

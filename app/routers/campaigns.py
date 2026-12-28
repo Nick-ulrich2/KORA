@@ -21,17 +21,24 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Cookie, Header, Query
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from app.ai.schemas import CampaignGenerateRequest, CampaignSmsUpdateRequest
 from app.core.state_backend import DistributedRateLimiter
 from app.routers.deps import AUTH_COOKIE_NAME, AppRuntime
 from app.services.collector_service import CollectorError
+from app.services.plan_service import list_campaigns_with_feedback, record_campaign_feedback
 from app.services.strategy_service import (
     generate_tenant_campaign,
     get_campaign_export_path,
     list_tenant_campaigns,
     update_campaign_sms,
 )
+
+
+class CampaignFeedbackPayload(BaseModel):
+    launch_status: Literal["launched", "not_launched"]
+    not_launched_reason: str = Field(default="", max_length=600)
 
 
 def build_campaigns_router(app_runtime: AppRuntime) -> APIRouter:
@@ -74,13 +81,32 @@ def build_campaigns_router(app_runtime: AppRuntime) -> APIRouter:
     @router.get("/api/v1/workspace/{slug}/campaigns")
     def workspace_campaigns_list(
         slug: str,
-        limit: int = Query(default=20, ge=1, le=100),
+        limit: int = Query(default=50, ge=1, le=100),
         authorization: str | None = Header(default=None),
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
     ) -> dict[str, Any]:
-        """Renvoie les dernières campagnes enregistrées pour cette plateforme."""
+        """Renvoie les campagnes proposées pour cette plateforme avec leur statut de lancement."""
         platform_slug, _token_data, _connected_user = app_runtime.authorize_workspace(slug, authorization, cookie_token)
-        return list_tenant_campaigns(app_runtime.active_db_url, platform_slug, limit=limit)
+        return list_campaigns_with_feedback(app_runtime.active_db_url, platform_slug, limit=limit)
+
+    @router.patch("/api/v1/workspace/{slug}/campaigns/{campaign_id}/feedback")
+    def workspace_campaign_feedback(
+        slug: str,
+        campaign_id: str,
+        payload: CampaignFeedbackPayload,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ) -> dict[str, Any]:
+        """Enregistre qu'une campagne a été lancée ou le motif pour lequel elle ne l'a pas été."""
+        platform_slug, _token_data, connected_user = app_runtime.authorize_workspace(slug, authorization, cookie_token)
+        return record_campaign_feedback(
+            app_runtime.active_db_url,
+            platform_slug,
+            campaign_id,
+            connected_user.id,
+            launch_status=payload.launch_status,
+            not_launched_reason=payload.not_launched_reason,
+        )
 
     @router.patch("/api/v1/workspace/{slug}/campaigns/{campaign_id}/sms")
     def workspace_campaign_update_sms(
@@ -165,9 +191,8 @@ def build_campaigns_router(app_runtime: AppRuntime) -> APIRouter:
         authorization: str | None = Header(default=None),
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
     ) -> StreamingResponse:
-        """Regroupe les 4 livrables (Affiche PNG, PDF, Excel, SMS .txt) dans un ZIP téléchargeable."""
+        """Regroupe l'affiche PNG, la liste Excel et le SMS dans un ZIP téléchargeable."""
         platform_slug, _token_data, _connected_user = app_runtime.authorize_workspace(slug, authorization, cookie_token)
-        pdf_path = get_campaign_export_path(app_runtime.active_db_url, platform_slug, campaign_id, kind="pdf")
         excel_path = get_campaign_export_path(app_runtime.active_db_url, platform_slug, campaign_id, kind="excel")
         poster_path = get_campaign_export_path(app_runtime.active_db_url, platform_slug, campaign_id, kind="poster")
 
@@ -181,10 +206,9 @@ def build_campaigns_router(app_runtime: AppRuntime) -> APIRouter:
 
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.write(poster_path, arcname=poster_path.name)
-            zf.write(pdf_path, arcname=pdf_path.name)
-            zf.write(excel_path, arcname=excel_path.name)
-            zf.writestr("sms_campagne.txt", sms_content.encode("utf-8"))
+            zf.write(poster_path, arcname="Affiche_Campagne.png")
+            zf.write(excel_path, arcname="Liste_Joueurs_A_Contacter.xlsx")
+            zf.writestr("SMS_Campagne.txt", sms_content.encode("utf-8"))
         zip_buffer.seek(0)
 
         filename = f"kora_pack_{platform_slug}_{campaign_id}.zip"

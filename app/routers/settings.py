@@ -26,6 +26,23 @@ from app.services.auth_service import AuthError
 from app.services.churn_service import import_tenant_players_csv, resolve_tenant_dataset_path
 from app.services.collector_service import CollectorError
 from app.services.email_service import list_email_schedules
+from app.services.plan_service import (
+    create_campaign_plan,
+    evaluate_due_campaign_plans,
+    get_active_plan_summary,
+    mark_notification_read,
+)
+
+
+class CampaignPlanCreatePayload(BaseModel):
+    general_objective: str = Field(..., min_length=3, max_length=500)
+    specific_objectives: str = Field(..., min_length=3, max_length=700)
+    goal_target: str = Field(..., min_length=2, max_length=300)
+    duration_days: int = Field(default=30, ge=1, le=365)
+    schedule_frequency: Literal["daily", "weekly", "monthly"] = "weekly"
+    schedule_day: str = Field(default="Vendredi", max_length=24)
+    schedule_time: str = Field(default="14:00", max_length=10)
+    recipient_emails: list[str] = Field(default_factory=list)
 
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _UPLOADS_BRAND_DIR = PROJECT_ROOT / "assets" / "brands" / "uploads"
@@ -629,5 +646,63 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
             "ingested_events": ingested_events,
             "profiles_upserted": profiles_upserted,
         }
+
+    @router.get("/api/v1/workspace/{slug}/plan")
+    def get_workspace_plan(
+        slug: str,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ):
+        clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
+        return get_active_plan_summary(runtime.active_db_url, clean_slug)
+
+    @router.post("/api/v1/workspace/{slug}/plan")
+    def create_workspace_plan(
+        slug: str,
+        payload: CampaignPlanCreatePayload,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ):
+        clean_slug, _, connected_user = runtime.authorize_workspace(slug, authorization, cookie_token)
+        return create_campaign_plan(
+            runtime.active_db_url,
+            clean_slug,
+            connected_user.id,
+            general_objective=payload.general_objective,
+            specific_objectives=payload.specific_objectives,
+            goal_target=payload.goal_target,
+            duration_days=payload.duration_days,
+            schedule_frequency=payload.schedule_frequency,
+            schedule_day=payload.schedule_day,
+            schedule_time=payload.schedule_time,
+            recipient_emails=payload.recipient_emails,
+        )
+
+    @router.post("/api/v1/workspace/{slug}/plan/evaluate")
+    def evaluate_workspace_plan(
+        slug: str,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ):
+        clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
+        evaluated = evaluate_due_campaign_plans(
+            runtime.active_db_url,
+            settings=runtime.settings,
+            tenant_slug_filter=clean_slug,
+            force=True,
+            send_emails=True,
+            exports_root=runtime.exports_dir_override,
+        )
+        return {"evaluated": evaluated, "summary": get_active_plan_summary(runtime.active_db_url, clean_slug)}
+
+    @router.post("/api/v1/workspace/{slug}/notifications/{notification_id}/read")
+    def read_workspace_notification(
+        slug: str,
+        notification_id: str,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ):
+        clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
+        return mark_notification_read(runtime.active_db_url, clean_slug, notification_id)
 
     return router

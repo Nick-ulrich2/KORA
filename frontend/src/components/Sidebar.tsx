@@ -2,6 +2,7 @@
 
 import React from "react";
 import {
+  Layers,
   LogOut,
   MessageSquare,
   Moon,
@@ -22,9 +23,11 @@ export function Sidebar({
   settings,
   activeSlug,
   activeView,
+  unreadNotifications,
   threads,
   activeThreadId,
   collapsed,
+  mobileOpen,
   onCollapse,
   onSelectTenant,
   onNewChat,
@@ -41,9 +44,11 @@ export function Sidebar({
   settings: SettingsPayload | null;
   activeSlug: string;
   activeView: ViewName;
+  unreadNotifications?: number;
   threads: ChatThread[];
   activeThreadId: string | null;
   collapsed: boolean;
+  mobileOpen?: boolean;
   onCollapse: () => void;
   onSelectTenant: (slug: string) => void;
   onNewChat: () => void;
@@ -66,7 +71,7 @@ export function Sidebar({
     : tr(lang, "agent_active");
 
   return (
-    <aside id="sidebar" className={`sidebar ${collapsed ? "collapsed" : ""}`}>
+    <aside id="sidebar" className={`sidebar ${collapsed ? "collapsed" : ""} ${mobileOpen ? "mobile-open" : ""}`}>
       <div className="sb-top">
         <div className="sb-brand-row">
           <div className="kora-logo-wrap sm">
@@ -87,10 +92,13 @@ export function Sidebar({
         </div>
 
         <div className="tenant-box">
+          <label htmlFor="tenant-select" className="tenant-field-label">
+            {tr(lang, "active_platform_label")}
+          </label>
           <div className="tenant-current">
             <span
               className="dot-teal"
-              style={{ background: settings?.brand_kit.secondary_color || "#10B981" }}
+              style={{ background: settings?.brand_kit.secondary_color || "var(--crimson)" }}
             />
             <select
               id="tenant-select"
@@ -113,10 +121,6 @@ export function Sidebar({
           </div>
         </div>
 
-        <div className="status-pill" id="agent-status-pill">
-          <span className="dot-teal" />
-          <span>{statusText}</span>
-        </div>
 
         <button type="button" id="new-chat-btn" className="new-chat-btn" onClick={onNewChat}>
           <Plus size={14} />
@@ -165,6 +169,18 @@ export function Sidebar({
         >
           <MessageSquare size={15} />
           <span>{tr(lang, "nav_chat")}</span>
+        </button>
+        <button
+          type="button"
+          id="nav-campaigns-btn"
+          className={`nav-btn ${activeView === "campaigns" ? "active" : ""}`}
+          onClick={() => onSwitchView("campaigns")}
+        >
+          <Layers size={15} />
+          <span>{tr(lang, "nav_campaigns")}</span>
+          {Boolean(unreadNotifications && unreadNotifications > 0) && (
+            <span className="nav-notif-pill">{unreadNotifications}</span>
+          )}
         </button>
         <button
           type="button"

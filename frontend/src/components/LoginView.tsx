@@ -1,11 +1,14 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { ArrowRight, Eye, EyeOff, Lock, Mail, Moon, ShieldCheck, Sun } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type { Lang, Theme, UserOut } from "@/lib/types";
 import { MorphIcon } from "@/lib/ux";
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function LoginView({
   lang,
@@ -22,22 +25,39 @@ export function LoginView({
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [emailTouched, setEmailTouched] = useState(false);
+  const [pwTouched, setPwTouched] = useState(false);
+  const [honeypot, setHoneypot] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [forgotOpen, setForgotOpen] = useState(false);
 
+  const trimmedEmail = email.trim();
+  const isEmailValid = EMAIL_RE.test(trimmedEmail);
+  const showEmailErr = emailTouched && trimmedEmail.length > 0 && !isEmailValid;
+  const showEmailOk = emailTouched && isEmailValid;
+  const showPwErr = pwTouched && password.length === 0;
+
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
+    setEmailTouched(true);
+    setPwTouched(true);
     setError("");
+    if (honeypot.trim() !== "") {
+      return;
+    }
+    if (!isEmailValid || password.length === 0) {
+      return;
+    }
     setBusy(true);
     try {
       const res = await apiFetch<{ user: UserOut }>("/api/v1/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          email: email.trim(),
+          email: trimmedEmail,
           password,
           remember_me: rememberMe,
         }),
@@ -104,7 +124,20 @@ export function LoginView({
             <p>{tr(lang, "auth_subtitle")}</p>
           </div>
 
-          <form onSubmit={handleSubmit} autoComplete="on">
+          <form onSubmit={handleSubmit} autoComplete="on" noValidate>
+            <div className="sr-honeypot" aria-hidden="true">
+              <label htmlFor="company-website-hp">Website</label>
+              <input
+                id="company-website-hp"
+                name="company_website_hp"
+                type="text"
+                tabIndex={-1}
+                autoComplete="new-password"
+                value={honeypot}
+                onChange={(e) => setHoneypot(e.target.value)}
+              />
+            </div>
+
             <div className="field">
               <label htmlFor="login-email">{tr(lang, "email_label")}</label>
               <div className="input-with-icons">
@@ -115,12 +148,24 @@ export function LoginView({
                   id="login-email"
                   type="email"
                   required
+                  className={showEmailErr ? "input-error" : showEmailOk ? "input-ok" : undefined}
+                  aria-invalid={showEmailErr}
+                  aria-describedby={showEmailErr ? "login-email-hint" : undefined}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  onBlur={() => setEmailTouched(true)}
                   placeholder="admin@kora.com"
                   autoComplete="username"
                 />
               </div>
+              {showEmailErr && (
+                <span id="login-email-hint" className="field-hint-err" role="alert">
+                  {tr(lang, "val_email_invalid")}
+                </span>
+              )}
+              {showEmailOk && (
+                <span className="field-hint-ok">{tr(lang, "val_ok")}</span>
+              )}
             </div>
 
             <div className="field">
@@ -142,8 +187,12 @@ export function LoginView({
                   id="login-password"
                   type={showPw ? "text" : "password"}
                   required
+                  className={showPwErr ? "input-error" : undefined}
+                  aria-invalid={showPwErr}
+                  aria-describedby={showPwErr ? "login-pw-hint" : undefined}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
+                  onBlur={() => setPwTouched(true)}
                   placeholder="••••••••••••"
                   autoComplete="current-password"
                 />
@@ -159,6 +208,11 @@ export function LoginView({
                   </MorphIcon>
                 </button>
               </div>
+              {showPwErr && (
+                <span id="login-pw-hint" className="field-hint-err" role="alert">
+                  {tr(lang, "val_pw_required")}
+                </span>
+              )}
             </div>
 
             <label className="checkbox-row">
@@ -176,11 +230,11 @@ export function LoginView({
             <button
               type="submit"
               id="login-submit-btn"
-              className={`btn-primary full ${busy ? "is-busy" : ""}`}
+              className={`btn-primary hero-cta ${busy ? "is-busy" : ""}`}
               disabled={busy}
             >
               <span>{tr(lang, "sign_in")}</span>
-              {!busy && <ArrowRight size={15} />}
+              {!busy && <ArrowRight size={17} />}
             </button>
           </form>
 
@@ -190,7 +244,17 @@ export function LoginView({
           </div>
         </div>
 
-        <div className="auth-version">Kora V3 · Next.js · Assistant Marketing IA</div>
+        <footer className="auth-version">
+          <span>Kora V3 · Assistant Marketing IA</span>
+          <span className="sep" aria-hidden="true">·</span>
+          <Link href="/privacy" className="legal-link">
+            {tr(lang, "legal_privacy")}
+          </Link>
+          <span className="sep" aria-hidden="true">·</span>
+          <Link href="/terms" className="legal-link">
+            {tr(lang, "legal_terms")}
+          </Link>
+        </footer>
       </section>
 
       {forgotOpen && (

@@ -693,15 +693,16 @@ def answer_open_question(
                 f"Requête SQL exécutée : {scoped_sql}\n"
                 f"Résultats réels SQL ({len(rows)} lignes) : {preview_rows}\n"
                 f"{live_block}\n"
-                f"Rédige une réponse complète, précise et honnête en {lang_label}.\n"
+                f"Rédige une réponse exacte et directe en {lang_label}.\n"
                 "- N'invente AUCUN chiffre ni nom absent des résultats.\n"
                 "- Réponds à TOUTES les sous-questions posées (si une info manque, ex: chrono d'un match de cricket/basket ou compos foot pas encore publiées, dis-le clairement).\n"
                 "- Cites les valeurs exactes (ex: identifiant player_ref SUB-XXXXX, mise, minute exacte, temps restant, score)."
             ),
             system_prompt=(
                 "Tu es Kora, l'assistant marketing et data analyst pour plateformes de paris sportifs. "
-                "Sois clair, honnête, bien ordonné et précis avec des chiffres 100 % fidèles aux résultats réels. "
-                "Commence par une phrase directe, puis utilise des puces Markdown (`- **Titre** : valeur`) dès qu'il y a plusieurs éléments ou catégories. "
+                "Donne des réponses claires et exactes à partir des chiffres réels. "
+                "Commence par une phrase directe, puis utilise des puces Markdown (`- **Titre** : valeur`) dès qu'il y a plusieurs éléments. "
+                "Écris dans un français (ou anglais) naturel sans chiasme, sans tricolon, sans phrases hachées en rafale, sans queue de phrase en « -ant » et sans tournure « ce n'est pas X, c'est Y ». "
                 "Ajoute jusqu'à 3 cartes KPI compactes."
             ),
             response_schema=AnalystAnswerDraft,

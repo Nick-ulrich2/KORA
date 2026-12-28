@@ -1,18 +1,25 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { FileUp, PanelLeft, Save, Upload } from "lucide-react";
+import { CalendarClock, FileUp, Menu, PanelLeft, Save, Upload } from "lucide-react";
 import { apiFetch } from "@/lib/api";
-import { tr } from "@/lib/i18n";
-import type { DataSourceType, Deliverables, Lang, SettingsPayload } from "@/lib/types";
+import { formatShortDay, tr } from "@/lib/i18n";
+import type { DataSourceType, Deliverables, Lang, PlanSummaryPayload, SettingsPayload } from "@/lib/types";
 import { triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
+
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function SettingsView({
   lang,
   activeSlug,
   settings,
+  planSummary,
   leftCollapsed,
+  contextFlash,
   onExpandLeft,
+  onOpenMobileMenu,
+  onOpenWizard,
   onReloadSettings,
   onDeliverablesReady,
   onToast,
@@ -21,8 +28,12 @@ export function SettingsView({
   lang: Lang;
   activeSlug: string;
   settings: SettingsPayload | null;
+  planSummary: PlanSummaryPayload | null;
   leftCollapsed: boolean;
+  contextFlash?: boolean;
   onExpandLeft: () => void;
+  onOpenMobileMenu: () => void;
+  onOpenWizard: () => void;
   onReloadSettings: () => Promise<void>;
   onDeliverablesReady: (del: Deliverables) => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -77,7 +88,43 @@ export function SettingsView({
     setOddsMode(settings.odds_budget.mode || "eco");
   }, [settings]);
 
+  const isTimeValid = TIME_RE.test(time.trim());
+  const isNewEmailEmpty = newEmail.trim() === "";
+  const isNewEmailValid = isNewEmailEmpty || EMAIL_RE.test(newEmail.trim());
+  const isApiUrlValid =
+    sourceType !== "api_rest" ||
+    apiUrl.trim() === "" ||
+    /^https?:\/\//i.test(apiUrl.trim());
+
+  const isDirty = Boolean(
+    settings &&
+      (sourceType !== (settings.data_source.type || "csv") ||
+        apiUrl.trim() !== (settings.data_source.config.api_url || "") ||
+        apiToken.trim() !== "" ||
+        sqlUrl.trim() !== "" ||
+        sqlView.trim() !== (settings.data_source.config.sql_view || "v_kora_players_daily") ||
+        autonomousEnabled !== Boolean(settings.schedule.autonomous_enabled) ||
+        frequency !== (settings.schedule.frequency || "weekly") ||
+        day !== (settings.schedule.day || "Vendredi") ||
+        time.trim() !== (settings.schedule.time || "14:00") ||
+        defaultLang !== (settings.schedule.default_language || "fr") ||
+        primaryColor !== (settings.brand_kit.primary_color || "#B10036") ||
+        secondaryColor !== (settings.brand_kit.secondary_color || "#18181B") ||
+        accentColor !== (settings.brand_kit.accent_color || "#DC2626") ||
+        domain.trim() !== (settings.brand_kit.domain || "") ||
+        payments.trim() !== (settings.brand_kit.payment_methods || []).join(", ") ||
+        oddsMode !== (settings.odds_budget.mode || "eco"))
+  );
+
   const handleSave = async () => {
+    if (!isTimeValid) {
+      onToast(tr(lang, "val_time_invalid"), true);
+      return;
+    }
+    if (!isApiUrlValid) {
+      onToast(tr(lang, "val_url_invalid"), true);
+      return;
+    }
     setSaving(true);
     try {
       await apiFetch(
@@ -141,6 +188,10 @@ export function SettingsView({
   const handleAddEmail = async () => {
     const clean = newEmail.trim();
     if (!clean) return;
+    if (!EMAIL_RE.test(clean)) {
+      onToast(tr(lang, "val_email_invalid"), true);
+      return;
+    }
     try {
       await apiFetch(
         `/api/v1/workspace/${activeSlug}/email-schedules`,
@@ -150,7 +201,7 @@ export function SettingsView({
           body: JSON.stringify({
             recipient_email: clean,
             frequency,
-            include_pdf: true,
+            include_pdf: false,
             include_excel: true,
           }),
         },
@@ -275,10 +326,18 @@ export function SettingsView({
 
   return (
     <main id="view-settings" className="settings-screen" ref={scrollRef}>
-      <div className="settings-header">
+      <div className={`settings-header ${contextFlash ? "context-flash" : ""}`}>
         <div className="settings-title-wrap">
+          <button
+            type="button"
+            className="icon-btn mobile-menu-btn"
+            onClick={onOpenMobileMenu}
+            aria-label={tr(lang, "open_menu")}
+          >
+            <Menu size={18} />
+          </button>
           {leftCollapsed && (
-            <button type="button" className="icon-btn" onClick={onExpandLeft} aria-label="Ouvrir le menu">
+            <button type="button" className="icon-btn desktop-only-btn" onClick={onExpandLeft} aria-label={tr(lang, "open_menu")}>
               <PanelLeft size={18} />
             </button>
           )}
@@ -289,17 +348,25 @@ export function SettingsView({
             <p>{tr(lang, "settings_saved_hint")}</p>
           </div>
         </div>
-        <button
-          ref={saveBtnRef}
-          type="button"
-          id="save-settings-btn"
-          className={`btn-primary ${saving ? "is-busy" : ""}`}
-          disabled={saving}
-          onClick={handleSave}
-        >
-          <Save size={14} />
-          <span>{tr(lang, "save")}</span>
-        </button>
+        <div className="settings-save-group">
+          {isDirty && (
+            <span className="unsaved-pill" role="status">
+              <span className="unsaved-dot" />
+              <span>{tr(lang, "unsaved_changes")}</span>
+            </span>
+          )}
+          <button
+            ref={saveBtnRef}
+            type="button"
+            id="save-settings-btn"
+            className={`btn-primary ${saving ? "is-busy" : ""}`}
+            disabled={saving || !isTimeValid || !isApiUrlValid}
+            onClick={handleSave}
+          >
+            <Save size={14} />
+            <span>{tr(lang, "save")}</span>
+          </button>
+        </div>
       </div>
 
       <div className="settings-grid mask-reveal">
@@ -335,10 +402,15 @@ export function SettingsView({
                 <label>{tr(lang, "api_url_label")}</label>
                 <input
                   type="url"
+                  className={!isApiUrlValid ? "input-error" : undefined}
+                  aria-invalid={!isApiUrlValid}
                   value={apiUrl}
                   onChange={(e) => setApiUrl(e.target.value)}
                   placeholder="https://api.plateformec.com/v1/players/habits"
                 />
+                {!isApiUrlValid && (
+                  <span className="field-hint-err" role="alert">{tr(lang, "val_url_invalid")}</span>
+                )}
               </div>
               <div className="field">
                 <label>{tr(lang, "api_token_label")}</label>
@@ -438,71 +510,121 @@ export function SettingsView({
             </label>
           </div>
 
-          <div className="field">
-            <label>{tr(lang, "email_recipients")}</label>
-            <div className="inline-add">
-              <input
-                type="email"
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-                placeholder="marketing@plateforme.com"
-              />
-              <button type="button" className="btn-outline sm" onClick={handleAddEmail}>
-                {tr(lang, "add")}
-              </button>
-            </div>
-            <div className="chips-list">
-              {(settings?.schedule.recipients || []).length === 0 ? (
-                <span style={{ fontSize: 12, color: "var(--subtle)" }}>{tr(lang, "no_recipients")}</span>
-              ) : (
-                settings?.schedule.recipients.map((rec) => (
-                  <span key={rec.schedule_id} className="chip-tag">
-                    <span>{rec.recipient_email}</span>
-                    <button type="button" aria-label="Supprimer" onClick={() => handleDeleteEmail(rec.schedule_id)}>
-                      ×
-                    </button>
-                  </span>
-                ))
+          <div className="plan-settings-summary">
+            {planSummary?.active_plan ? (
+              <>
+                <div className="plan-settings-title">{planSummary.active_plan.general_objective}</div>
+                <div className="plan-settings-meta">
+                  {`${tr(lang, "wiz_recap_goal")} : ${planSummary.active_plan.goal_target} · ${formatShortDay(planSummary.active_plan.schedule_day, lang)} ${planSummary.active_plan.schedule_time}`}
+                </div>
+              </>
+            ) : (
+              <p className="helper-text" style={{ margin: 0 }}>{tr(lang, "plan_none_desc")}</p>
+            )}
+            <button
+              type="button"
+              id="open-plan-wizard-btn"
+              className="btn-primary sm"
+              style={{ marginTop: 10 }}
+              onClick={onOpenWizard}
+            >
+              <CalendarClock size={14} />
+              <span>
+                {planSummary?.active_plan ? tr(lang, "plan_new_goal") : tr(lang, "plan_open_wizard")}
+              </span>
+            </button>
+          </div>
+
+          <div className="quick-adjust-box">
+            <div className="quick-adjust-title">{tr(lang, "quick_adjust_title")}</div>
+            <div className="field">
+              <label>{tr(lang, "email_recipients")}</label>
+              <div className="inline-add">
+                <input
+                  type="email"
+                  className={!isNewEmailValid ? "input-error" : undefined}
+                  aria-invalid={!isNewEmailValid}
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  placeholder="marketing@plateforme.com"
+                />
+                <button
+                  type="button"
+                  className="btn-outline sm"
+                  disabled={isNewEmailEmpty || !isNewEmailValid}
+                  onClick={handleAddEmail}
+                >
+                  {tr(lang, "add")}
+                </button>
+              </div>
+              {!isNewEmailValid && (
+                <span className="field-hint-err" role="alert">{tr(lang, "val_email_invalid")}</span>
               )}
+              <div className="chips-list">
+                {(settings?.schedule.recipients || []).length === 0 ? (
+                  <span style={{ fontSize: 12, color: "var(--subtle)" }}>{tr(lang, "no_recipients")}</span>
+                ) : (
+                  settings?.schedule.recipients.map((rec) => (
+                    <span key={rec.schedule_id} className="chip-tag">
+                      <span>{rec.recipient_email}</span>
+                      <button type="button" aria-label="Supprimer" onClick={() => handleDeleteEmail(rec.schedule_id)}>
+                        ×
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
             </div>
-          </div>
 
-          <div className="three-cols">
-            <div className="field">
-              <label>{tr(lang, "frequency_label")}</label>
-              <select
-                value={frequency}
-                onChange={(e) => setFrequency(e.target.value as "daily" | "weekly" | "monthly")}
-              >
-                <option value="daily">{tr(lang, "freq_daily")}</option>
-                <option value="weekly">{tr(lang, "freq_weekly")}</option>
-                <option value="monthly">{tr(lang, "freq_monthly")}</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>{tr(lang, "day_label")}</label>
-              <select value={day} onChange={(e) => setDay(e.target.value)}>
-                <option value="Lundi">{tr(lang, "day_mon")}</option>
-                <option value="Mardi">{tr(lang, "day_tue")}</option>
-                <option value="Mercredi">{tr(lang, "day_wed")}</option>
-                <option value="Jeudi">{tr(lang, "day_thu")}</option>
-                <option value="Vendredi">{tr(lang, "day_fri")}</option>
-                <option value="Samedi">{tr(lang, "day_sat")}</option>
-                <option value="Dimanche">{tr(lang, "day_sun")}</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>{tr(lang, "time_label")}</label>
-              <input type="text" value={time} onChange={(e) => setTime(e.target.value)} placeholder="14:00" />
-            </div>
-          </div>
-
-          <div className="field">
-            <label>{tr(lang, "default_lang_label")}</label>
-            <select value={defaultLang} onChange={(e) => setDefaultLang(e.target.value as Lang)}>
-              <option value="fr">Français</option>
-              <option value="en">English</option>
-            </select>
+            <details className="quick-schedule-details">
+              <summary>{`${tr(lang, "quick_adjust_schedule")} (${formatShortDay(day, lang)} ${time})`}</summary>
+              <div className="three-cols" style={{ marginTop: 10 }}>
+                <div className="field">
+                  <label>{tr(lang, "frequency_label")}</label>
+                  <select
+                    value={frequency}
+                    onChange={(e) => setFrequency(e.target.value as "daily" | "weekly" | "monthly")}
+                  >
+                    <option value="daily">{tr(lang, "freq_daily")}</option>
+                    <option value="weekly">{tr(lang, "freq_weekly")}</option>
+                    <option value="monthly">{tr(lang, "freq_monthly")}</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>{tr(lang, "day_label")}</label>
+                  <select value={day} onChange={(e) => setDay(e.target.value)}>
+                    <option value="Lundi">{tr(lang, "day_mon")}</option>
+                    <option value="Mardi">{tr(lang, "day_tue")}</option>
+                    <option value="Mercredi">{tr(lang, "day_wed")}</option>
+                    <option value="Jeudi">{tr(lang, "day_thu")}</option>
+                    <option value="Vendredi">{tr(lang, "day_fri")}</option>
+                    <option value="Samedi">{tr(lang, "day_sat")}</option>
+                    <option value="Dimanche">{tr(lang, "day_sun")}</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>{tr(lang, "time_label")}</label>
+                  <input
+                    type="text"
+                    className={!isTimeValid ? "input-error" : undefined}
+                    aria-invalid={!isTimeValid}
+                    value={time}
+                    onChange={(e) => setTime(e.target.value)}
+                    placeholder="14:00"
+                  />
+                  {!isTimeValid && (
+                    <span className="field-hint-err" role="alert">{tr(lang, "val_time_invalid")}</span>
+                  )}
+                </div>
+              </div>
+              <div className="field">
+                <label>{tr(lang, "default_lang_label")}</label>
+                <select value={defaultLang} onChange={(e) => setDefaultLang(e.target.value as Lang)}>
+                  <option value="fr">Français</option>
+                  <option value="en">English</option>
+                </select>
+              </div>
+            </details>
           </div>
 
           <div className="card-foot-row">

@@ -3,8 +3,8 @@ services:
     name: kora-v3-api
     runtime: python
     plan: free
-    healthCheckPath: /api/v1/health
-    buildCommand: pip install -r requirements.txt && python -m playwright install chromium
+    healthCheckPath: /health
+    buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: PYTHON_VERSION
@@ -24,7 +24,7 @@ services:
       - key: THESPORTSDB_API_KEY
         value: "123"
       - key: BREVO_SENDER_NAME
-        value: Kora Marketing
+        value: KORA
       - key: DATABASE_URL
         sync: false
       - key: SECRET_KEY

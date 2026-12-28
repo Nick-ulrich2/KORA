@@ -26,7 +26,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agent.supervisor import run_autonomous_sweep
@@ -162,9 +162,17 @@ def create_app(
     # Compresse les grosses réponses JSON (ex : 700 matchs) pour accélérer l'affichage.
     fastapi_instance.add_middleware(GZipMiddleware, minimum_size=1024)
 
-    # En-têtes HTTP de sécurité + identifiant unique `X-Request-ID` et chronométrage des requêtes.
+    # Redirection HTTPS forcée en production derrière un reverse proxy (ex. Render) + en-têtes sécurité.
     @fastapi_instance.middleware("http")
     async def _security_headers_middleware(http_request: Request, call_next):
+        if (
+            active_settings.app_env == "production"
+            and active_settings.trusted_proxy
+            and http_request.url.path not in {"/health", "/api/v1/health"}
+            and http_request.headers.get("x-forwarded-proto", "").lower() == "http"
+        ):
+            https_url = http_request.url.replace(scheme="https")
+            return RedirectResponse(url=str(https_url), status_code=301)
         request_id = http_request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
         start_time = time.perf_counter()
         response = await call_next(http_request)

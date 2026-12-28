@@ -30,15 +30,15 @@ class SmsCampaignDraft(BaseModel):
         min_length=10,
         max_length=480,
         description=(
-            "SMS marketing court et adaptable incluant explicitement la note "
-            "[Ajouter promo/offre dispo sur la plateforme si nécessaire], le match phare et le lien du site."
+            "SMS marketing court (<= 160 caractères si possible), naturel, chaleureux et prêt à copier, "
+            "sans aucun crochet ni balise robotique."
         ),
     )
     promo_placeholder_note: str = Field(
-        default="[Ajouter promo/offre dispo sur la plateforme si nécessaire]",
-        description="Note explicite indiquant au marketeur où insérer une promotion active.",
+        default="",
+        description="Note optionnelle sur une promotion active (vide si aucune).",
     )
-    target_url: str = Field(..., description="URL officielle de la marque (ex: [LIEN DE VOTRE PLATEFORME])")
+    target_url: str = Field(default="", description="URL officielle de la marque si réelle (sinon vide).")
     featured_match: str = Field(..., description="Match phare mis en avant dans le SMS")
 
 

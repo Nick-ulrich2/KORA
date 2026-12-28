@@ -1,6 +1,6 @@
 export type Lang = "fr" | "en";
 export type Theme = "dark" | "light";
-export type ViewName = "chat" | "settings" | "users";
+export type ViewName = "chat" | "campaigns" | "settings" | "users";
 export type DataSourceType = "api_rest" | "sql_readonly" | "webhook" | "csv";
 export type UserRole = "group_admin" | "brand_manager" | "crm_operator";
 
@@ -140,4 +140,72 @@ export interface ToastItem {
   id: number;
   message: string;
   isError: boolean;
+}
+
+export type CampaignLaunchStatus = "proposed" | "launched" | "not_launched";
+
+export interface CampaignListItem {
+  campaign_id: string;
+  title: string;
+  target_segment: string;
+  sms_text: string;
+  exported_targets_count: number;
+  model_used?: string;
+  launch_status: CampaignLaunchStatus;
+  not_launched_reason?: string | null;
+  feedback_updated_at_utc?: string | null;
+  poster_url: string;
+  pdf_url: string;
+  excel_url: string;
+  pack_zip_url: string;
+  created_at_utc: string;
+}
+
+export interface CampaignListPayload {
+  tenant_slug: string;
+  brand_name: string;
+  counts: { proposed: number; launched: number; not_launched: number };
+  campaigns: CampaignListItem[];
+}
+
+export interface CampaignPlan {
+  id: string;
+  general_objective: string;
+  specific_objectives: string;
+  goal_target: string;
+  duration_days: number;
+  schedule_frequency: "daily" | "weekly" | "monthly";
+  schedule_day: string;
+  schedule_time: string;
+  started_at_utc: string;
+  ends_at_utc: string;
+  status: "active" | "due_notified" | "archived";
+  final_report_text?: string | null;
+  final_report_status?: "ready" | "data_not_updated" | "no_launched_campaigns" | null;
+  final_report_generated_at_utc?: string | null;
+  admin_notified_at_utc?: string | null;
+  campaign_counts: { proposed: number; launched: number; not_launched: number };
+}
+
+export interface TenantNotification {
+  id: string;
+  kind: "plan_report" | "plan_due_admin";
+  title: string;
+  message: string;
+  plan_id?: string | null;
+  is_read: boolean;
+  created_at_utc: string;
+}
+
+export interface PlanSummaryPayload {
+  tenant_slug: string;
+  active_plan: CampaignPlan | null;
+  recent_plans: CampaignPlan[];
+  unread_notifications_count: number;
+  notifications: TenantNotification[];
+  recent_feedback_reasons: {
+    campaign_id: string;
+    not_launched_reason: string;
+    updated_at_utc: string;
+  }[];
 }

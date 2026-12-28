@@ -11,10 +11,13 @@ CONTEXTE DANS LE PROJET :
 from __future__ import annotations
 
 import base64
+import io
 import json
 import logging
+import re
 import smtplib
 import ssl
+import time
 import uuid
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -184,6 +187,28 @@ def create_email_schedule(
     }
 
 
+def _optimize_poster_for_email(poster_bytes: bytes) -> bytes:
+    """Réduit le poids d'un PNG trop lourd (> 400 Ko) pour éviter les timeouts réseau vers Brevo."""
+    if len(poster_bytes) <= 400 * 1024:
+        return poster_bytes
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(poster_bytes)) as img:
+            work = img.convert("RGBA")
+            if max(work.size) > 1080:
+                work.thumbnail((1080, 1080), Image.Resampling.LANCZOS)
+            quantized = work.convert("RGB").quantize(colors=256, method=Image.Quantize.FASTOCTREE)
+            buf = io.BytesIO()
+            quantized.save(buf, format="PNG", optimize=True)
+            optimized = buf.getvalue()
+            if 0 < len(optimized) < len(poster_bytes):
+                return optimized
+    except Exception:
+        logger.debug("Optimisation PNG e-mail ignorée", exc_info=True)
+    return poster_bytes
+
+
 def _send_via_brevo_api(
     subject: str,
     body_text: str,
@@ -191,7 +216,13 @@ def _send_via_brevo_api(
     attachments: list[tuple[str, bytes]],
     cfg: Settings,
 ) -> None:
-    """Envoie un e-mail avec pièces jointes via l'API HTTP Brevo v3 (ne dépend pas des ports SMTP)."""
+    """Envoie un e-mail avec pièces jointes via l'API HTTP Brevo v3 avec retries automatiques."""
+    if cfg.brevo_api_key.startswith("xsmtpsib-"):
+        raise CollectorError(
+            "Clé Brevo incompatible avec l'API HTTP : vous avez collé une clé SMTP (xsmtpsib-...). "
+            "Créez une clé API v3 (xkeysib-...) dans Brevo → SMTP & API → onglet API Keys.",
+            status_code=400,
+        )
     sender_email = cfg.brevo_sender_email or cfg.smtp_from or cfg.smtp_user
     payload: dict[str, Any] = {
         "sender": {
@@ -211,28 +242,41 @@ def _send_via_brevo_api(
             for filename, content in attachments
         ]
 
-    try:
-        resp = requests.post(
-            "https://api.brevo.com/v3/smtp/email",
-            headers={
-                "api-key": cfg.brevo_api_key,
-                "accept": "application/json",
-                "content-type": "application/json",
-            },
-            json=payload,
-            timeout=20,
-        )
-    except requests.RequestException as exc:
-        raise CollectorError(
-            f"Échec réseau lors de l'envoi Brevo API : {exc}",
-            status_code=502,
-        ) from exc
+    last_error = ""
+    max_attempts = 3
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = requests.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={
+                    "api-key": cfg.brevo_api_key,
+                    "accept": "application/json",
+                    "content-type": "application/json",
+                },
+                json=payload,
+                timeout=35,
+            )
+        except requests.RequestException as exc:
+            last_error = f"Échec réseau vers Brevo API : {exc}"
+            if attempt < max_attempts:
+                logger.info("Tentative Brevo %s/%s échouée (%s) — nouvelle tentative.", attempt, max_attempts, exc)
+                time.sleep(1.2 * attempt)
+                continue
+            raise CollectorError(last_error, status_code=502) from exc
 
-    if resp.status_code >= 400:
-        raise CollectorError(
-            f"Échec de l'envoi Brevo API (HTTP {resp.status_code}) : {resp.text[:300]}",
-            status_code=502,
-        )
+        if resp.status_code < 400:
+            return
+
+        detail_text = resp.text[:300]
+        last_error = f"Brevo API HTTP {resp.status_code} : {detail_text}"
+        if resp.status_code in {429} or resp.status_code >= 500:
+            if attempt < max_attempts:
+                logger.info("Brevo HTTP %s (tentative %s/%s) — nouvelle tentative.", resp.status_code, attempt, max_attempts)
+                time.sleep(1.2 * attempt)
+                continue
+            raise CollectorError(last_error, status_code=502)
+
+        raise CollectorError(last_error, status_code=502)
 
 
 def _send_via_smtp(msg: EmailMessage, cfg: Settings) -> None:
@@ -293,6 +337,60 @@ def _send_via_smtp(msg: EmailMessage, cfg: Settings) -> None:
             ) from fallback_exc
 
 
+_SIMPLE_DRIVER_MAP = {
+    "satisfaction_score": "une baisse de satisfaction",
+    "days_since_last_activity": "un manque d'activité récente",
+    "engagement_intensity_hrs": "moins de temps passé sur le site",
+    "payment_failures": "des soucis de paiement",
+    "betting_win_rate": "une série de paris moins réussis",
+    "bets_placed_total": "moins de paris placés",
+    "loyalty_points": "moins d'engagement fidélité",
+    "avg_bet_usd": "une baisse du montant des mises",
+}
+
+
+def _clean_sms_for_human(raw_sms: str, tenant_name: str, domain: str, is_local_domain: bool) -> str:
+    """Nettoie les anciennes balises robotiques [...] et garantit la plateforme + le lien dans le SMS."""
+    link_display = "votre-lien-de-pari.com" if is_local_domain else f"https://{domain.removeprefix('https://').removeprefix('http://')}"
+    sms = " ".join((raw_sms or "").split())
+    if is_local_domain and domain:
+        sms = re.sub(rf"https?://(?:www\.)?{re.escape(domain)}\S*", link_display, sms, flags=re.IGNORECASE)
+        sms = sms.replace(domain, link_display)
+    sms = re.sub(r"\[(?:LIEN|LINK)[^\]]*\]", link_display, sms, flags=re.IGNORECASE)
+    sms = re.sub(r"\s*\[[^\]]*\]\s*", " ", sms)
+    sms = re.sub(r"\s+(?:sur|on)\s*([.!?,]|$)", r"\1", sms, flags=re.IGNORECASE)
+    sms = re.sub(r"\s+([.!?,])", r"\1", sms)
+    sms = re.sub(r"([!?])\s*\.", r"\1", sms)
+    sms = re.sub(r"\s{2,}", " ", sms).strip()
+
+    clean_tenant = (tenant_name or "").strip()
+    if clean_tenant and clean_tenant.lower() not in sms.lower():
+        sms = f"{clean_tenant} : {sms}"
+
+    has_link = link_display.lower() in sms.lower() or (not is_local_domain and domain.lower() in sms.lower())
+    if not has_link:
+        core_sms = re.sub(r"\s*(?:—|-)?\s*18\+\s*$", "", sms).rstrip(". ")
+        sms = f"{core_sms}. Pariez ici : {link_display}. 18+"
+    elif "18+" not in sms:
+        sms = f"{sms.rstrip('.')} 18+"
+    return sms
+
+
+def _simple_drivers_sentence(raw_drivers: Any) -> str:
+    items = list(raw_drivers or [])[:2]
+    mapped = [_SIMPLE_DRIVER_MAP.get(str(d), "") for d in items]
+    mapped = [m for m in mapped if m]
+    if not mapped:
+        return "d'un ralentissement récent de leurs paris"
+    with_de = []
+    for m in mapped:
+        if m.startswith(("une ", "un ", "a", "e", "i", "o", "u")):
+            with_de.append(f"d'{m}")
+        else:
+            with_de.append(f"de {m}")
+    return with_de[0] if len(with_de) == 1 else f"{with_de[0]} et {with_de[1]}"
+
+
 def _deliver_single_recipient(
     tenant: dict[str, Any],
     cmp_row: dict[str, Any],
@@ -302,79 +400,88 @@ def _deliver_single_recipient(
     cfg: Settings,
     exports_root: Path | None = None,
 ) -> dict[str, Any]:
+    # Le PDF est désormais résumé en 2 phrases simples directement dans l'e-mail.
+    _ = include_pdf
     blob = json.loads(cmp_row["brief_json"] or "{}")
     brief = blob.get("brief", {})
     kpi_meta = blob.get("kpi_meta", {})
-    top_drivers = format_driver_labels(kpi_meta.get("top_drivers"))
     eligible_critical = int(brief.get("eligible_critical_players", 0))
     excluded_rg = int(brief.get("responsible_gambling_excluded_count", 0))
     domain = str(tenant.get("domain") or "").strip()
     is_local_domain = not domain or domain.endswith(".local")
-    platform_line = tenant["name"] if is_local_domain else f"{tenant['name']} ({domain})"
+    lead_match = str((brief.get("sms_draft") or {}).get("featured_match") or "").strip()
+    reasons_text = _simple_drivers_sentence(kpi_meta.get("top_drivers"))
+    sms_ready = _clean_sms_for_human(
+        str(cmp_row.get("sms_text") or ""),
+        str(tenant.get("name") or ""),
+        domain,
+        is_local_domain,
+    )
 
     msg = EmailMessage()
-    msg["Subject"] = f"[{tenant['name']}] Plan de Rétention & Cibles — {cmp_row['target_segment']}"
-    msg["From"] = cfg.smtp_from or cfg.smtp_user or f"crm-{tenant['slug']}@kora.ai"
+    subject_suffix = f" ({lead_match})" if lead_match else ""
+    msg["Subject"] = f"Campagne prête — {tenant['name']}{subject_suffix}"
+    msg["From"] = cfg.brevo_sender_email or cfg.smtp_from or cfg.smtp_user or f"crm-{tenant['slug']}@kora.ai"
     msg["To"] = recipient_email
 
     poster_raw = str(cmp_row.get("banner_image_path") or blob.get("poster_path") or "")
     poster_path = Path(poster_raw) if poster_raw else None
     has_poster = bool(poster_path and poster_path.is_file())
 
+    match_intro = f"autour du match {lead_match}" if lead_match else "sur la rencontre phare du moment"
+    summary_line_1 = (
+        f"Pour faire revenir vos joueurs sur {tenant['name']}, nous avons repéré {eligible_critical} personnes "
+        f"à contacter {match_intro}, principalement à cause {reasons_text}."
+    )
+    summary_line_2 = (
+        f"Les {excluded_rg} joueurs inscrits en protection Jeu Responsable ont été retirés automatiquement "
+        "pour rester en règle."
+    )
+
     body_lines = [
-        f"Plateforme : {platform_line}",
-        f"Segment ciblé : {cmp_row['target_segment']}",
+        "Bonjour,",
         "",
-        "Synthèse :",
-        f"- Joueurs ciblés à contacter : {eligible_critical} ({excluded_rg} exclus Jeu Responsable)",
-        f"- Top 3 facteurs de départ : {top_drivers}",
+        summary_line_1,
+        summary_line_2,
         "",
-        "SMS prêt pour envoi :",
-        f"{cmp_row['sms_text']}",
+        "SMS prêt à envoyer :",
+        sms_ready,
+        "",
+        "Fichiers joints :",
+        "- Liste_Joueurs_A_Contacter.xlsx : les contacts prêts à utiliser",
     ]
     if has_poster:
-        body_lines.append("")
-        body_lines.append("Affiche visuelle de la campagne incluse en pièce jointe (PNG).")
+        body_lines.append("- Affiche_Campagne.png : le visuel prêt à publier")
     msg.set_content("\n".join(body_lines))
 
     attached_files: list[str] = []
     brevo_attachments: list[tuple[str, bytes]] = []
-    if include_pdf:
-        pdf_path = Path(str(cmp_row.get("pdf_path") or ""))
-        if pdf_path.exists():
-            pdf_bytes = pdf_path.read_bytes()
-            msg.add_attachment(
-                pdf_bytes,
-                maintype="application",
-                subtype="pdf",
-                filename=pdf_path.name,
-            )
-            attached_files.append(pdf_path.name)
-            brevo_attachments.append((pdf_path.name, pdf_bytes))
 
     if include_excel:
         excel_path = Path(str(blob.get("excel_path") or ""))
         if excel_path.exists():
             excel_bytes = excel_path.read_bytes()
+            excel_display_name = "Liste_Joueurs_A_Contacter.xlsx"
             msg.add_attachment(
                 excel_bytes,
                 maintype="application",
                 subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                filename=excel_path.name,
+                filename=excel_display_name,
             )
-            attached_files.append(excel_path.name)
-            brevo_attachments.append((excel_path.name, excel_bytes))
+            attached_files.append(excel_display_name)
+            brevo_attachments.append((excel_display_name, excel_bytes))
 
     if has_poster and poster_path is not None:
-        poster_bytes = poster_path.read_bytes()
+        poster_bytes = _optimize_poster_for_email(poster_path.read_bytes())
+        poster_display_name = "Affiche_Campagne.png"
         msg.add_attachment(
             poster_bytes,
             maintype="image",
             subtype="png",
-            filename=poster_path.name,
+            filename=poster_display_name,
         )
-        attached_files.append(poster_path.name)
-        brevo_attachments.append((poster_path.name, poster_bytes))
+        attached_files.append(poster_display_name)
+        brevo_attachments.append((poster_display_name, poster_bytes))
 
     sent_at = _utc_now_iso()
     eml_archive_path = ""
@@ -403,7 +510,7 @@ def _deliver_single_recipient(
         "recipient_email": recipient_email,
         "status": delivery_status,
         "mode": delivery_status,
-        "include_pdf": include_pdf,
+        "include_pdf": False,
         "include_excel": include_excel,
         "attachments": attached_files,
         "eml_path": eml_archive_path,
@@ -455,7 +562,7 @@ def send_tenant_campaign_email(
                 {
                     "schedule_id": None,
                     "recipient_email": clean_rec,
-                    "include_pdf": True,
+                    "include_pdf": False,
                     "include_excel": True,
                 }
             )
@@ -519,8 +626,9 @@ def send_tenant_campaign_email(
                 conn.commit()
 
     if not deliveries:
+        first_err = errors[0]["error"] if errors else "Erreur inconnue"
         raise CollectorError(
-            f"Échec d'envoi pour tous les destinataires ({len(errors)}).",
+            f"Échec d'envoi ({len(errors)} destinataire(s)) : {first_err}",
             status_code=502,
         )
 
@@ -614,3 +722,45 @@ def run_due_email_schedules(
         except (OSError, smtplib.SMTPException) as exc:
             logger.warning("Échec envoi planifié (%s) : %s", row["tenant_slug"], exc)
     return dispatched
+
+
+def send_plain_notification_email(
+    *,
+    tenant_slug: str,
+    recipient_email: str,
+    subject: str,
+    body_text: str,
+    cfg: Settings,
+    exports_root: Path | None = None,
+) -> dict[str, Any]:
+    """Envoie un e-mail texte simple (bilan ou alerte admin) via Brevo, SMTP ou archive .eml."""
+    clean_email = (recipient_email or "").strip()
+    if not clean_email or "@" not in clean_email:
+        return {"status": "skipped_invalid_email"}
+
+    if _is_brevo_ready(cfg):
+        _send_via_brevo_api(
+            subject=subject,
+            body_text=body_text,
+            recipient_email=clean_email,
+            attachments=[],
+            cfg=cfg,
+        )
+        return {"status": "sent", "channel": "brevo_api", "recipient": clean_email}
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = cfg.brevo_sender_email or cfg.smtp_from or cfg.smtp_user or f"crm-{tenant_slug}@kora.ai"
+    msg["To"] = clean_email
+    msg.set_content(body_text)
+
+    if _is_smtp_ready(cfg):
+        _send_via_smtp(msg, cfg)
+        return {"status": "sent", "channel": "smtp", "recipient": clean_email}
+
+    eml_dir = (exports_root or EXPORTS_DIR) / tenant_slug / "emails"
+    eml_dir.mkdir(parents=True, exist_ok=True)
+    eml_name = f"{_utc_now().strftime('%Y%m%dT%H%M%SZ')}_notif_{uuid.uuid4().hex[:6]}.eml"
+    eml_path = eml_dir / eml_name
+    eml_path.write_bytes(msg.as_bytes())
+    return {"status": "dry_run_eml", "channel": "dry_run_eml", "recipient": clean_email, "eml_path": str(eml_path)}

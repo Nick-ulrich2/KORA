@@ -345,13 +345,16 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertIsNotNone(deliv)
         self.assertIn("pack.zip", deliv["pack_zip_url"])
 
-        # 3. Vérifier le ZIP téléchargeable (4 pièces : PNG, PDF, Excel, SMS .txt)
+        # 3. Vérifier le ZIP téléchargeable (3 pièces propres sans PDF)
         zip_resp = self.client.get(deliv["pack_zip_url"], headers=headers)
         self.assertEqual(zip_resp.status_code, 200)
         with zipfile.ZipFile(io.BytesIO(zip_resp.content), "r") as zf:
             names = zf.namelist()
-            self.assertEqual(len(names), 4, f"Fichiers ZIP inattendus : {names}")
-            self.assertIn("sms_campagne.txt", names)
+            self.assertEqual(len(names), 3, f"Fichiers ZIP inattendus : {names}")
+            self.assertIn("Affiche_Campagne.png", names)
+            self.assertIn("Liste_Joueurs_A_Contacter.xlsx", names)
+            self.assertIn("SMS_Campagne.txt", names)
+            self.assertNotIn(".pdf", " ".join(names).lower())
 
         # 4. Persistance du thread + isolation croisée vers Bet 2
         detail = self.client.get(
@@ -683,6 +686,7 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertEqual(status_by_slug["plateforme-bet-2"], "skipped_not_due")
 
     def test_brevo_http_email_delivery(self) -> None:
+        import requests as _requests
         from unittest.mock import MagicMock, patch
         from app.services.email_service import _send_via_brevo_api
 
@@ -690,25 +694,28 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
             update={
                 "brevo_api_key": "xkeysib-test-123",
                 "brevo_sender_email": "noreply@kora.example",
-                "brevo_sender_name": "Kora Marketing",
+                "brevo_sender_name": "KORA",
             }
         )
         fake_resp = MagicMock()
         fake_resp.status_code = 201
         fake_resp.text = '{"messageId":"msg_1"}'
 
-        with patch("app.services.email_service.requests.post", return_value=fake_resp) as mock_post:
+        with patch("app.services.email_service.time.sleep"), patch(
+            "app.services.email_service.requests.post",
+            side_effect=[_requests.ConnectionError("transient dns"), fake_resp],
+        ) as mock_post:
             _send_via_brevo_api(
                 subject="Pack test",
                 body_text="Bonjour",
                 recipient_email="marketer@example.com",
-                attachments=[("brief.pdf", b"%PDF-1.4")],
+                attachments=[("Liste_Joueurs_A_Contacter.xlsx", b"PK\x03\x04")],
                 cfg=brevo_cfg,
             )
-            self.assertEqual(mock_post.call_count, 1)
+            self.assertEqual(mock_post.call_count, 2)
             sent_json = mock_post.call_args.kwargs["json"]
             self.assertEqual(sent_json["to"][0]["email"], "marketer@example.com")
-            self.assertEqual(sent_json["attachment"][0]["name"], "brief.pdf")
+            self.assertEqual(sent_json["attachment"][0]["name"], "Liste_Joueurs_A_Contacter.xlsx")
 
     def test_chat_campaign_normalizes_hallucinated_persona(self) -> None:
         from app.agent.chat_orchestrator import ChatTurnPlan, handle_chat_message
@@ -758,6 +765,227 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertFalse(created_second)
         res = self._login("boss@kora.com", "ProdAdminPassword#2026")
         self.assertEqual(res["user"]["role"], "group_admin")
+
+    def test_email_pack_omits_pdf_uses_clean_names_and_guards_brevo_smtp_key(self) -> None:
+        import json
+        from email import message_from_bytes
+        from app.services.collector_service import CollectorError
+        from app.services.email_service import _deliver_single_recipient, _send_via_brevo_api
+
+        # 1. Garde-fou Brevo : rejette une clé SMTP (xsmtpsib-) avec un message clair
+        bad_cfg = self.settings.model_copy(
+            update={
+                "brevo_api_key": "xsmtpsib-fake-smtp-key-123",
+                "brevo_sender_email": "sender@example.com",
+            }
+        )
+        with self.assertRaises(CollectorError) as ctx:
+            _send_via_brevo_api("Sujet", "Corps", "to@example.com", [], bad_cfg)
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("xkeysib-", ctx.exception.detail)
+
+        # 2. L'e-mail généré omet le PDF, renomme les 2 pièces jointes et nettoie les crochets du SMS
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp_dir = Path(tmp_name)
+            fake_pdf = tmp_dir / "old_brief.pdf"
+            fake_xlsx = tmp_dir / "20261228T110236Z_tous_les_profils_cibles.xlsx"
+            fake_png = tmp_dir / "20261228T110236Z_tous_les_profils_affiche.png"
+            fake_pdf.write_bytes(b"%PDF-1.4")
+            fake_xlsx.write_bytes(b"PK\x03\x04")
+            fake_png.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            tenant = {"slug": "plateforme-bet-1", "name": "Plateforme Bet 1", "domain": "bet-platform-1.local"}
+            cmp_row = {
+                "id": "cmp_test",
+                "target_segment": "Tous les profils",
+                "pdf_path": str(fake_pdf),
+                "banner_image_path": str(fake_png),
+                "sms_text": "Plateforme Bet 1 : Arsenal vs Chelsea ! [Ajouter promo/offre dispo si nécessaire] sur [LIEN DE VOTRE PLATEFORME]",
+                "brief_json": json.dumps(
+                    {
+                        "excel_path": str(fake_xlsx),
+                        "poster_path": str(fake_png),
+                        "brief": {
+                            "eligible_critical_players": 420,
+                            "responsible_gambling_excluded_count": 95,
+                            "sms_draft": {"featured_match": "Arsenal vs Chelsea"},
+                        },
+                        "kpi_meta": {"top_drivers": ["days_since_last_activity", "satisfaction_score"]},
+                    }
+                ),
+            }
+            offline_cfg = self.settings.model_copy(
+                update={"brevo_api_key": "", "smtp_host": "", "smtp_user": "", "smtp_password": ""}
+            )
+            res = _deliver_single_recipient(
+                tenant=tenant,
+                cmp_row=cmp_row,
+                recipient_email="marketer@example.com",
+                include_pdf=True,
+                include_excel=True,
+                cfg=offline_cfg,
+                exports_root=tmp_dir,
+            )
+            self.assertEqual(res["attachments"], ["Liste_Joueurs_A_Contacter.xlsx", "Affiche_Campagne.png"])
+            parsed = message_from_bytes(Path(res["eml_path"]).read_bytes())
+            body = ""
+            for part in parsed.walk():
+                if part.get_content_type() == "text/plain":
+                    body = part.get_payload(decode=True).decode("utf-8")
+                    break
+            self.assertIn("420", body)
+            self.assertIn("95", body)
+            self.assertIn("Plateforme Bet 1", body)
+            self.assertIn("votre-lien-de-pari.com", body)
+            self.assertNotIn("bet-platform-1.local", body)
+            self.assertNotIn("[Ajouter promo", body)
+            self.assertNotIn("[LIEN DE VOTRE PLATEFORME]", body)
+            self.assertNotIn(".pdf", " ".join(res["attachments"]).lower())
+
+    def test_production_https_redirect_behind_proxy(self) -> None:
+        from app.main import create_app
+
+        prod_cfg = self.settings.model_copy(
+            update={
+                "app_env": "production",
+                "secret_key": "x" * 40,
+                "trusted_proxy": True,
+                "admin_password": "",
+            }
+        )
+        prod_app = create_app(
+            database_url=self.db_url,
+            dataset_path_override=self.csv_path,
+            enable_scheduler=False,
+            settings_override=prod_cfg,
+        )
+        with TestClient(prod_app) as prod_client:
+            # /health reste accessible sans redirection
+            health = prod_client.get(
+                "/health",
+                headers={"X-Forwarded-Proto": "http"},
+                follow_redirects=False,
+            )
+            self.assertEqual(health.status_code, 200)
+
+            # Toute autre route HTTP derrière proxy est redirigée en 301 HTTPS
+            redir = prod_client.get(
+                "/api/v1/auth/me",
+                headers={"X-Forwarded-Proto": "http"},
+                follow_redirects=False,
+            )
+            self.assertEqual(redir.status_code, 301)
+            self.assertTrue(redir.headers["location"].startswith("https://"))
+
+    def test_campaign_plan_wizard_feedback_learning_and_due_report(self) -> None:
+        import json
+        from datetime import datetime, timedelta, timezone
+        from app.services.plan_service import get_active_plan_prompt_context
+
+        login = self._login("admin@kora.com", "admin123456789")
+        headers = {"Authorization": f"Bearer {login['access_token']}"}
+
+        # 1. Créer un plan via le wizard API
+        plan_resp = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/plan",
+            json={
+                "general_objective": "Faire revenir les joueurs inactifs depuis 30 jours",
+                "specific_objectives": "Relancer les amateurs de football avant le week-end",
+                "goal_target": "150 joueurs revenus ce mois",
+                "duration_days": 30,
+                "schedule_frequency": "weekly",
+                "schedule_day": "Vendredi",
+                "schedule_time": "14:00",
+                "recipient_emails": ["resp@bet1.example"],
+            },
+            headers=headers,
+        )
+        self.assertEqual(plan_resp.status_code, 200, plan_resp.text)
+        plan_data = plan_resp.json()
+        self.assertEqual(plan_data["status"], "active")
+
+        # 2. Insérer 2 campagnes proposées APRÈS le démarrage du plan
+        after_start = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
+        with get_connection(self.db_url) as conn:
+            t_id = conn.execute("SELECT id FROM tenants WHERE slug='plateforme-bet-1'").fetchone()["id"]
+            for cid, title in [("cmp_plan_1", "Campagne Football 1"), ("cmp_plan_2", "Campagne Football 2")]:
+                conn.execute(
+                    """
+                    INSERT INTO campaigns (id, tenant_id, title, target_segment, brief_json, sms_text, model_used, created_at_utc)
+                    VALUES (?, ?, ?, 'Tous les profils', ?, 'Plateforme Bet 1 : Pariez sur votre-lien-de-pari.com 18+', 'test-model', ?)
+                    """,
+                    (cid, t_id, title, json.dumps({"brief": {}, "kpi_meta": {}}), after_start),
+                )
+            conn.commit()
+        c1 = {"campaign_id": "cmp_plan_1"}
+        c2 = {"campaign_id": "cmp_plan_2"}
+
+        # 3. Marquer c1 comme non lancée avec motif et c2 comme lancée
+        bad_fb = self.client.patch(
+            f"/api/v1/workspace/plateforme-bet-1/campaigns/{c1['campaign_id']}/feedback",
+            json={"launch_status": "not_launched", "not_launched_reason": "x"},
+            headers=headers,
+        )
+        self.assertEqual(bad_fb.status_code, 422)
+
+        ok_not = self.client.patch(
+            f"/api/v1/workspace/plateforme-bet-1/campaigns/{c1['campaign_id']}/feedback",
+            json={
+                "launch_status": "not_launched",
+                "not_launched_reason": "Match choisi trop faible pour notre public local",
+            },
+            headers=headers,
+        )
+        self.assertEqual(ok_not.status_code, 200)
+
+        ok_launched = self.client.patch(
+            f"/api/v1/workspace/plateforme-bet-1/campaigns/{c2['campaign_id']}/feedback",
+            json={"launch_status": "launched"},
+            headers=headers,
+        )
+        self.assertEqual(ok_launched.status_code, 200)
+
+        # Le motif de non-lancement est bien renvoyé dans GET /campaigns et dans le prompt IA
+        list_resp = self.client.get("/api/v1/workspace/plateforme-bet-1/campaigns", headers=headers)
+        self.assertEqual(list_resp.status_code, 200)
+        counts = list_resp.json()["counts"]
+        self.assertEqual(counts["launched"], 1)
+        self.assertEqual(counts["not_launched"], 1)
+
+        with get_connection(self.db_url) as conn:
+            t_id = conn.execute("SELECT id FROM tenants WHERE slug='plateforme-bet-1'").fetchone()["id"]
+        ctx_prompt = get_active_plan_prompt_context(self.db_url, t_id)
+        self.assertIn("Faire revenir les joueurs inactifs", ctx_prompt)
+        self.assertIn("Match choisi trop faible", ctx_prompt)
+
+        # 4. Évaluer à échéance SANS actualisation des données -> data_not_updated + admin notifié + agent reste actif
+        eval_1 = self.client.post("/api/v1/workspace/plateforme-bet-1/plan/evaluate", headers=headers)
+        self.assertEqual(eval_1.status_code, 200, eval_1.text)
+        ev1 = eval_1.json()["evaluated"][0]
+        self.assertEqual(ev1["final_report_status"], "data_not_updated")
+        self.assertIn("actualisées", ev1["final_report_text"])
+        self.assertTrue(ev1["admin_notified"])
+
+        summary_1 = eval_1.json()["summary"]
+        kinds = {n["kind"] for n in summary_1["notifications"]}
+        self.assertIn("plan_report", kinds)
+        self.assertIn("plan_due_admin", kinds)
+
+        with get_connection(self.db_url) as conn:
+            auto_on = conn.execute("SELECT autonomous_enabled FROM tenant_settings WHERE tenant_id=?", (t_id,)).fetchone()["autonomous_enabled"]
+        self.assertEqual(int(auto_on), 1)
+
+        # 5. Actualiser un événement joueur puis ré-évaluer -> final_report_status == ready
+        self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/events/webhook",
+            json={"player_ref": "WH-PLAN-1", "event_type": "bet_placed", "amount_usd": 50.0},
+            headers=headers,
+        )
+        eval_2 = self.client.post("/api/v1/workspace/plateforme-bet-1/plan/evaluate", headers=headers)
+        self.assertEqual(eval_2.status_code, 200)
+        ev2 = eval_2.json()["evaluated"][0]
+        self.assertEqual(ev2["final_report_status"], "ready")
+        self.assertIn("USD", ev2["final_report_text"])
 
 
 if __name__ == "__main__":
