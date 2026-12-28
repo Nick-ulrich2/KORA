@@ -21,7 +21,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.core.config import PROJECT_ROOT
+from app.core.config import PROJECT_ROOT, normalize_database_url
 from app.db.database import get_connection
 from app.ml.churn_engine import (
     CHURN_FEATURES,
@@ -193,18 +193,25 @@ def train_tenant_churn(
                     p["scored_at_utc"],
                 )
             )
-        conn.executemany(
-            """
+        is_postgres = normalize_database_url(db_target).startswith("postgresql")
+        chunk_size = 200 if is_postgres else 30
+        row_placeholders = "(" + ", ".join(["?"] * 15) + ")"
+        insert_prefix = """
             INSERT INTO player_churn_scores (
                 id, tenant_id, player_ref, persona, risk_level, churn_risk_pct,
                 predicted_horizon, top_reasons_json, avg_bet_usd, total_stake_usd,
                 days_since_last_activity, payment_failures, payment_method,
                 responsible_gambling_flag, scored_at_utc
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows_to_insert,
-        )
+            VALUES
+        """
+        for start in range(0, len(rows_to_insert), chunk_size):
+            batch = rows_to_insert[start : start + chunk_size]
+            values_sql = ", ".join([row_placeholders] * len(batch))
+            flat_params: list[Any] = []
+            for item in batch:
+                flat_params.extend(item)
+            conn.execute(f"{insert_prefix} {values_sql}", flat_params)
         conn.commit()
 
     return {

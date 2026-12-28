@@ -28,7 +28,7 @@ import pandas as pd
 from pydantic import BaseModel, Field
 
 from app.ai.client import generate_structured_output
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, normalize_database_url
 from app.db.database import get_connection
 from app.services.churn_service import resolve_tenant_dataset_path
 from app.services.collector_service import CollectorError
@@ -327,7 +327,11 @@ def sync_tenant_player_profiles(
     now_iso = datetime.now(timezone.utc).isoformat()
     rows_to_insert: list[tuple[Any, ...]] = []
 
-    for idx, row in df.iterrows():
+    has_eur_avg = "avg_bet_amount_eur" in df.columns
+    has_eur_stake = "total_stake_eur" in df.columns
+    has_eur_gain = "total_gain_eur" in df.columns
+
+    for idx, row in enumerate(df.to_dict(orient="records")):
         player_ref = _safe_str(row.get("user_id")) or _safe_str(row.get("player_ref")) or f"P-{idx + 1}"
         raw_rg = str(row.get("responsible_gambling_flag", "no")).strip().lower()
         rg_flag = 1 if raw_rg in {"yes", "1", "true", "oui"} else 0
@@ -351,9 +355,9 @@ def sync_tenant_player_profiles(
                 _safe_float(row.get("betting_win_rate")),
                 rg_flag,
                 _safe_float(row.get("bets_placed_total")),
-                _safe_float(row.get("avg_bet_amount_eur") if "avg_bet_amount_eur" in df.columns else row.get("avg_bet_usd")),
-                _safe_float(row.get("total_stake_eur") if "total_stake_eur" in df.columns else row.get("total_stake_usd")),
-                _safe_float(row.get("total_gain_eur") if "total_gain_eur" in df.columns else row.get("total_gain_usd")),
+                _safe_float(row.get("avg_bet_amount_eur") if has_eur_avg else row.get("avg_bet_usd")),
+                _safe_float(row.get("total_stake_eur") if has_eur_stake else row.get("total_stake_usd")),
+                _safe_float(row.get("total_gain_eur") if has_eur_gain else row.get("total_gain_usd")),
                 _safe_float(row.get("total_ggr")),
                 _safe_str(row.get("payment_method")),
                 _safe_int(row.get("payment_failures"), default=0),
@@ -367,7 +371,16 @@ def sync_tenant_player_profiles(
             )
         )
 
-    sql = """
+    # Dédupliquer sur player_ref (dernière occurrence) pour éviter tout conflit dans un INSERT multi-lignes.
+    deduped: dict[str, tuple[Any, ...]] = {}
+    for row_tuple in rows_to_insert:
+        deduped[str(row_tuple[2])] = row_tuple
+    unique_rows = list(deduped.values())
+
+    is_postgres = normalize_database_url(db_target).startswith("postgresql")
+    chunk_size = 200 if is_postgres else 30
+    row_placeholders = "(" + ", ".join(["?"] * 29) + ")"
+    insert_prefix = """
         INSERT INTO player_profiles (
             id, tenant_id, player_ref, age, gender, region, primary_device,
             subscription_tenure_months, favourite_sport, preferred_bet_type,
@@ -377,7 +390,9 @@ def sync_tenant_player_profiles(
             payment_method, payment_failures, days_since_last_activity,
             gaming_sessions_per_week, loyalty_points, satisfaction_score,
             churn, casino_share_ratio, synced_at_utc
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES
+    """
+    upsert_suffix = """
         ON CONFLICT (tenant_id, player_ref) DO UPDATE SET
             days_since_last_activity = excluded.days_since_last_activity,
             favourite_sport = excluded.favourite_sport,
@@ -392,15 +407,16 @@ def sync_tenant_player_profiles(
             synced_at_utc = excluded.synced_at_utc
     """
 
-    # Dédupliquer sur player_ref pour éviter tout conflit dans le même batch.
-    deduped: dict[str, tuple[Any, ...]] = {}
-    for row_tuple in rows_to_insert:
-        deduped[str(row_tuple[2])] = row_tuple
-
     with get_connection(db_target) as conn:
         if force:
             conn.execute("DELETE FROM player_profiles WHERE tenant_id = ?", (tenant_id,))
-        conn.executemany(sql, list(deduped.values()))
+        for start in range(0, len(unique_rows), chunk_size):
+            batch = unique_rows[start : start + chunk_size]
+            values_sql = ", ".join([row_placeholders] * len(batch))
+            flat_params: list[Any] = []
+            for item in batch:
+                flat_params.extend(item)
+            conn.execute(f"{insert_prefix} {values_sql} {upsert_suffix}", flat_params)
         conn.commit()
         final_count = conn.execute(
             "SELECT COUNT(*) AS cnt FROM player_profiles WHERE tenant_id = ?",

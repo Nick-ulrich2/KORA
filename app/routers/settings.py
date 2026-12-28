@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import logging
 import re
 import socket
 import uuid
@@ -14,7 +15,8 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 import requests
-from fastapi import APIRouter, Cookie, File, Header, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Cookie, File, Header, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -51,6 +53,19 @@ class CampaignPlanCreatePayload(BaseModel):
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _UPLOADS_BRAND_DIR = PROJECT_ROOT / "assets" / "brands" / "uploads"
 _MAX_LOGO_BYTES = 2 * 1024 * 1024
+logger = logging.getLogger(__name__)
+
+
+def _train_churn_in_background(
+    db_url: str,
+    tenant_slug: str,
+    models_dir: Path | None,
+) -> None:
+    try:
+        train_tenant_churn(db_url, tenant_slug, models_dir=models_dir)
+        logger.info("Modèle Churn entraîné en arrière-plan pour %s", tenant_slug)
+    except Exception:
+        logger.exception("Échec entraînement Churn en arrière-plan pour %s", tenant_slug)
 
 
 class WebhookPlayerEvent(BaseModel):
@@ -453,6 +468,7 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
     @router.post("/api/v1/workspace/{slug}/settings/upload-csv")
     async def upload_workspace_players_csv(
         slug: str,
+        background_tasks: BackgroundTasks,
         file: UploadFile = File(...),
         authorization: str | None = Header(default=None),
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
@@ -470,24 +486,30 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
                 f"Fichier CSV trop volumineux (limite maximale : {max_mb} Mo).",
                 status_code=413,
             )
-        result = import_tenant_players_csv(runtime.active_db_url, clean_slug, raw_bytes)
-        players_count = sync_tenant_player_profiles(runtime.active_db_url, clean_slug, force=True)
-        churn_trained = False
-        churn_error = None
-        try:
-            train_tenant_churn(
-                runtime.active_db_url,
-                clean_slug,
-                models_dir=runtime.models_dir_override,
-            )
-            churn_trained = True
-        except Exception as exc:
-            churn_error = str(exc)
+        result = await run_in_threadpool(
+            import_tenant_players_csv,
+            runtime.active_db_url,
+            clean_slug,
+            raw_bytes,
+        )
+        players_count = await run_in_threadpool(
+            sync_tenant_player_profiles,
+            runtime.active_db_url,
+            clean_slug,
+            None,
+            True,
+        )
+        background_tasks.add_task(
+            _train_churn_in_background,
+            runtime.active_db_url,
+            clean_slug,
+            runtime.models_dir_override,
+        )
         return {
             **result,
+            "status": "ok",
             "profiles_synced": players_count,
-            "churn_trained": churn_trained,
-            "churn_error": churn_error,
+            "churn_training_started": True,
         }
 
     @router.post("/api/v1/workspace/{slug}/events/webhook")
