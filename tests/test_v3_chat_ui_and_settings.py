@@ -103,13 +103,158 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertIn("Kora V3", resp.text)
         self.assertIn("/ui/styles.css", resp.text)
         self.assertIn("/ui/app.js", resp.text)
+        self.assertIn('<textarea id="chat-input"', resp.text)
+        for btn_id in ("collapse-left-btn", "expand-left-btn", "toggle-right-btn", "close-right-btn"):
+            self.assertIn(f'id="{btn_id}"', resp.text)
+        for asset in ("/ui/kora_logo_light_bg.png", "/ui/kora_logo_dark_bg.png", "/ui/kora_favicon.png"):
+            ar = self.client.get(asset)
+            self.assertEqual(ar.status_code, 200, asset)
+
+    def test_format_rows_human_readable_never_hides_values(self) -> None:
+        from app.agent.analyst import _format_rows_human_readable
+
+        txt, cards = _format_rows_human_readable(
+            [{"player_ref": "SUB-04821", "total_stake_usd": 4850.5}],
+            "Plateforme Bet 1",
+            "fr",
+        )
+        self.assertIn("SUB-04821", txt)
+        self.assertNotIn("1 résultat(s)", txt)
+        self.assertEqual(cards[0]["value"], "SUB-04821")
+
+    def test_api_football_adapter_parsing_and_lineups(self) -> None:
+        from datetime import datetime, timezone
+        from app.collector.adapters.api_football_adapter import (
+            clear_api_football_cache,
+            get_live_football_context,
+        )
+
+        clear_api_football_cache()
+        calls = []
+
+        def _fake_fetch(url: str, params: dict, headers: dict) -> dict:
+            calls.append((url, params, headers))
+            if params.get("live") == "all":
+                return {
+                    "errors": [],
+                    "response": [
+                        {
+                            "fixture": {
+                                "id": 9991,
+                                "date": "2026-12-24T13:30:00+00:00",
+                                "status": {"short": "2H", "elapsed": 67, "long": "Second Half"},
+                                "venue": {"name": "Emirates Stadium", "city": "London"},
+                            },
+                            "league": {"name": "Premier League", "country": "England"},
+                            "teams": {"home": {"name": "Arsenal"}, "away": {"name": "Liverpool"}},
+                            "goals": {"home": 2, "away": 1},
+                        }
+                    ],
+                }
+            if "lineups" in url:
+                return {
+                    "errors": [],
+                    "response": [
+                        {
+                            "team": {"name": "Arsenal"},
+                            "coach": {"name": "Mikel Arteta"},
+                            "formation": "4-3-3",
+                            "startXI": [{"player": {"name": "Bukayo Saka"}}],
+                        }
+                    ],
+                }
+            return {"errors": [], "response": []}
+
+        ctx = get_live_football_context(
+            api_key="fake-key",
+            question="match de foot en direct et joueurs sur le terrain ?",
+            now_utc=datetime(2026, 12, 24, 14, 30, tzinfo=timezone.utc),
+            fetcher=_fake_fetch,
+        )
+        self.assertIsNotNone(ctx)
+        self.assertEqual(len(ctx["live_matches"]), 1)
+        self.assertEqual(ctx["live_matches"][0]["elapsed_min"], 67)
+        self.assertIn("23 min", ctx["live_matches"][0]["remaining_estimate"])
+        self.assertEqual(ctx["lineups"][0]["starters"][0], "Bukayo Saka")
+        self.assertTrue(all(h.get("x-apisports-key") == "fake-key" for _, _, h in calls))
+        clear_api_football_cache()
+
+    def test_chat_general_natural_bilingual_and_not_repetitive(self) -> None:
+        login = self._login("manager@bet-platform-1.local", "BetPlat1#2026")
+        headers = {"Authorization": f"Bearer {login['access_token']}"}
+
+        r_en = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "How are you doing ?", "language": "fr"},
+            headers=headers,
+        )
+        self.assertEqual(r_en.status_code, 200, r_en.text)
+        d_en = r_en.json()
+        self.assertEqual(d_en["intent"], "general")
+        self.assertEqual(d_en["language"], "en")
+        self.assertNotIn("Bonjour !", d_en["message"]["content"])
+
+        r_auto = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "comment faire pour lancer une campagne automatique sur kora ?", "language": "fr"},
+            headers=headers,
+        )
+        self.assertEqual(r_auto.status_code, 200, r_auto.text)
+        d_auto = r_auto.json()
+        self.assertEqual(d_auto["intent"], "general")
+        self.assertIn("Réglages", d_auto["message"]["content"])
+
+        r_clear = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "clear", "language": "fr"},
+            headers=headers,
+        )
+        self.assertEqual(r_clear.status_code, 200, r_clear.text)
+        self.assertIn("Nouvelle discussion", r_clear.json()["message"]["content"])
+
+        r_vars = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "il ya combien de variables dans le dataset ? liste les entierement", "language": "fr"},
+            headers=headers,
+        )
+        self.assertEqual(r_vars.status_code, 200, r_vars.text)
+        d_vars = r_vars.json()
+        self.assertEqual(d_vars["intent"], "general")
+        self.assertIsNone(d_vars["message"]["sql_executed"])
+        self.assertIn("38 variables", d_vars["message"]["content"])
+        self.assertIn("26", d_vars["message"]["content"])
+
+        r_sum = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "fais moi le resume de cette conversation stp", "thread_id": d_vars["thread_id"], "language": "fr"},
+            headers=headers,
+        )
+        self.assertEqual(r_sum.status_code, 200, r_sum.text)
+        self.assertEqual(r_sum.json()["intent"], "general")
+        self.assertIsNone(r_sum.json()["message"]["sql_executed"])
+
+    def test_gemini_model_cooldown_orders_healthy_first(self) -> None:
+        from app.ai.client import (
+            _mark_model_cooldown,
+            _order_candidates_by_health,
+            reset_model_cooldowns,
+        )
+
+        reset_model_cooldowns()
+        _mark_model_cooldown("gemini-4-hydrogen", seconds=60.0)
+        ordered = _order_candidates_by_health(
+            ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+        )
+        self.assertEqual(ordered[0], "gemini-3.8-flash")
+        self.assertEqual(ordered[-1], "gemini-4-hydrogen")
+        reset_model_cooldowns()
 
     def test_login_without_tenant_slug_auto_resolves(self) -> None:
         mgr_res = self._login("manager@bet-platform-1.local", "BetPlat1#2026", remember_me=True)
         self.assertEqual(mgr_res["user"]["tenant_slug"], "plateforme-bet-1")
         self.assertTrue(mgr_res["remember_me"])
 
-        admin_res = self._login("admin@bet-group.local", "AdminPass#2026")
+        admin_res = self._login("admin@kora.com", "admin123456789")
         self.assertIn(admin_res["user"]["tenant_slug"], {"plateforme-bet-1", "plateforme-bet-2"})
 
     def test_sql_guardrails_block_unsafe_queries(self) -> None:
@@ -223,7 +368,7 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertEqual(forbidden.status_code, 403)
 
     def test_settings_update_logo_and_test_connection(self) -> None:
-        login = self._login("admin@bet-group.local", "AdminPass#2026")
+        login = self._login("admin@kora.com", "admin123456789")
         headers = {"Authorization": f"Bearer {login['access_token']}"}
 
         g1 = self.client.get("/api/v1/workspace/plateforme-bet-1/settings", headers=headers)
@@ -282,6 +427,101 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         uploaded_file = Path(__file__).resolve().parents[1] / "assets" / "brands" / "uploads" / "plateforme-bet-1_logo.png"
         if uploaded_file.exists():
             uploaded_file.unlink()
+
+    def test_admin_user_management_crud_and_rbac(self) -> None:
+        # 1. Un brand_manager ne peut pas accéder à la gestion des utilisateurs (403)
+        mgr_login = self._login("manager@bet-platform-1.local", "BetPlat1#2026")
+        mgr_headers = {"Authorization": f"Bearer {mgr_login['access_token']}"}
+        self.assertEqual(self.client.get("/api/v1/admin/users", headers=mgr_headers).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/admin/users",
+                json={
+                    "email": "unauthorized@test.local",
+                    "full_name": "Unauthorized User",
+                    "password": "Password123!",
+                    "role": "brand_manager",
+                    "tenant_slug": "plateforme-bet-1",
+                },
+                headers=mgr_headers,
+            ).status_code,
+            403,
+        )
+
+        # 2. Connexion admin avec les nouveaux identifiants officiels
+        admin_login = self._login("admin@kora.com", "admin123456789")
+        admin_id = admin_login["user"]["id"]
+        admin_headers = {"Authorization": f"Bearer {admin_login['access_token']}"}
+
+        listed = self.client.get("/api/v1/admin/users", headers=admin_headers)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        body = listed.json()
+        self.assertGreaterEqual(len(body["users"]), 3)
+        self.assertGreaterEqual(len(body["tenants"]), 2)
+        for usr in body["users"]:
+            self.assertNotIn("password_hash", usr)
+
+        # 3. Création d'un nouveau compte brand_manager (201) + refus doublon (409)
+        create_payload = {
+            "email": "nouveau.marketer@plateforme1.com",
+            "full_name": "Marie Nguemo",
+            "password": "StrongPassword#2026",
+            "role": "brand_manager",
+            "tenant_slug": "plateforme-bet-1",
+        }
+        created_resp = self.client.post("/api/v1/admin/users", json=create_payload, headers=admin_headers)
+        self.assertEqual(created_resp.status_code, 201, created_resp.text)
+        created_user = created_resp.json()
+        new_user_id = created_user["id"]
+        self.assertEqual(created_user["tenant_slug"], "plateforme-bet-1")
+        self.assertTrue(created_user["is_active"])
+        self.assertNotIn("password_hash", created_user)
+
+        dup_resp = self.client.post("/api/v1/admin/users", json=create_payload, headers=admin_headers)
+        self.assertEqual(dup_resp.status_code, 409)
+
+        # 4. Le nouveau compte peut se connecter immédiatement sans tenant_slug
+        new_login = self._login("nouveau.marketer@plateforme1.com", "StrongPassword#2026")
+        self.assertEqual(new_login["user"]["tenant_slug"], "plateforme-bet-1")
+
+        # 5. Désactivation -> login refusé (401) -> réactivation (200)
+        off_resp = self.client.patch(
+            f"/api/v1/admin/users/{new_user_id}/status",
+            json={"is_active": False},
+            headers=admin_headers,
+        )
+        self.assertEqual(off_resp.status_code, 200)
+        blocked_login = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "nouveau.marketer@plateforme1.com", "password": "StrongPassword#2026"},
+        )
+        self.assertEqual(blocked_login.status_code, 401)
+
+        on_resp = self.client.patch(
+            f"/api/v1/admin/users/{new_user_id}/status",
+            json={"is_active": True},
+            headers=admin_headers,
+        )
+        self.assertEqual(on_resp.status_code, 200)
+
+        # 6. Auto-désactivation et auto-suppression interdites (400)
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/admin/users/{admin_id}/status",
+                json={"is_active": False},
+                headers=admin_headers,
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/v1/admin/users/{admin_id}", headers=admin_headers).status_code,
+            400,
+        )
+
+        # 7. Suppression du compte de test (200)
+        del_resp = self.client.delete(f"/api/v1/admin/users/{new_user_id}", headers=admin_headers)
+        self.assertEqual(del_resp.status_code, 200)
+        self.assertEqual(del_resp.json()["status"], "deleted")
 
 
 if __name__ == "__main__":

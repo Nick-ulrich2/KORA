@@ -24,7 +24,7 @@ python -m uvicorn app.main:app --reload
 
 ### Comptes locaux de démonstration (créés automatiquement en dev)
 
-- **Administrateur groupe** (bascule entre toutes les plateformes) : `admin@bet-group.local` / `AdminPass#2026`
+- **Administrateur groupe** (bascule entre toutes les plateformes) : `admin@kora.com` / `admin123456789`
 - **Manager Plateforme Bet 1** : `manager@bet-platform-1.local` / `BetPlat1#2026`
 - **Manager Plateforme Bet 2** : `manager@bet-platform-2.local` / `BetPlat2#2026`
 

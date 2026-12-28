@@ -8,7 +8,7 @@
 
   const state = {
     lang: localStorage.getItem("kora_lang") || "fr",
-    theme: localStorage.getItem("kora_theme") || "light",
+    theme: localStorage.getItem("kora_theme") || "dark",
     user: null,
     activeSlug: null,
     activeView: "chat",
@@ -17,7 +17,106 @@
     settings: null,
     activeSourceType: "csv",
     isSending: false,
+    leftCollapsed: localStorage.getItem("kora_left_collapsed") === "1",
+    rightCollapsed: localStorage.getItem("kora_right_collapsed") === "1",
+    adminUsersData: null,
   };
+
+  function escapeHtml(raw) {
+    return String(raw || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function formatInlineMarkdown(line) {
+    let out = escapeHtml(line);
+    out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    return out;
+  }
+
+  function renderFormattedMarkdown(rawText) {
+    const lines = String(rawText || "").split(/\r?\n/);
+    const blocks = [];
+    let currentList = [];
+
+    function flushList() {
+      if (!currentList.length) return;
+      // Si chaque puce suit le format "**Titre (N)** : détail", affiche une grille 2 colonnes élégante !
+      const parsedCards = currentList.map((item) => {
+        const m = item.match(/^\*\*([^*()]+?)(?:\s*\((\d+)\))?\*\*\s*[:：]\s*(.+)$/);
+        if (m) return { title: m[1].trim(), count: m[2] || "", body: m[3].trim() };
+        const m2 = item.match(/^\*\*([^*]+?)\*\*\s*[:：]\s*(.+)$/);
+        if (m2) return { title: m2[1].trim(), count: "", body: m2[2].trim() };
+        return null;
+      });
+
+      const isCardGrid = parsedCards.length >= 4 && parsedCards.every((c) => c !== null);
+      if (isCardGrid) {
+        const cardsHtml = parsedCards
+          .map((c) => {
+            const countHtml = c.count
+              ? `<span class="cat-card-count">${escapeHtml(c.count)}</span>`
+              : "";
+            return (
+              `<div class="cat-card">` +
+              `<div class="cat-card-head"><span class="cat-card-title">${escapeHtml(c.title)}</span>${countHtml}</div>` +
+              `<div class="cat-card-body">${formatInlineMarkdown(c.body)}</div>` +
+              `</div>`
+            );
+          })
+          .join("");
+        blocks.push(`<div class="cat-cards-grid">${cardsHtml}</div>`);
+      } else {
+        const lis = currentList.map((item) => `<li>${formatInlineMarkdown(item)}</li>`).join("");
+        blocks.push(`<ul>${lis}</ul>`);
+      }
+      currentList = [];
+    }
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        flushList();
+        continue;
+      }
+      if (/^[-*•]\s+/.test(trimmed)) {
+        currentList.push(trimmed.replace(/^[-*•]\s+/, ""));
+      } else {
+        flushList();
+        blocks.push(`<p>${formatInlineMarkdown(trimmed)}</p>`);
+      }
+    }
+    flushList();
+    return blocks.join("");
+  }
+
+  function applySidebarsState() {
+    const sb = $("sidebar");
+    const rp = $("right-pane");
+    const expChat = $("expand-left-btn");
+    const expSet = $("expand-left-settings-btn");
+    const expUsers = $("expand-left-users-btn");
+    if (sb) sb.classList.toggle("collapsed", state.leftCollapsed);
+    if (expChat) expChat.classList.toggle("hidden", !state.leftCollapsed);
+    if (expSet) expSet.classList.toggle("hidden", !state.leftCollapsed);
+    if (expUsers) expUsers.classList.toggle("hidden", !state.leftCollapsed);
+    if (rp) rp.classList.toggle("collapsed", state.rightCollapsed);
+  }
+
+  function setLeftCollapsed(val) {
+    state.leftCollapsed = !!val;
+    localStorage.setItem("kora_left_collapsed", state.leftCollapsed ? "1" : "0");
+    applySidebarsState();
+  }
+
+  function setRightCollapsed(val) {
+    state.rightCollapsed = !!val;
+    localStorage.setItem("kora_right_collapsed", state.rightCollapsed ? "1" : "0");
+    applySidebarsState();
+  }
 
   function t(key) {
     const dict = window.KORA_I18N[state.lang] || window.KORA_I18N.fr;
@@ -88,6 +187,22 @@
     applyTheme();
     updateChatHeader();
     if (state.settings) renderDynamicLabels();
+    if (state.adminUsersData) renderAdminUsers(state.adminUsersData);
+  }
+
+  function formatShortDay(frenchDay) {
+    const mapFr = {
+      lundi: "Lun.", mardi: "Mar.", mercredi: "Mer.", jeudi: "Jeu.",
+      vendredi: "Ven.", samedi: "Sam.", dimanche: "Dim.",
+    };
+    const mapEn = {
+      lundi: "Mon.", mardi: "Tue.", mercredi: "Wed.", jeudi: "Thu.",
+      vendredi: "Fri.", samedi: "Sat.", dimanche: "Sun.",
+      monday: "Mon.", tuesday: "Tue.", wednesday: "Wed.", thursday: "Thu.",
+      friday: "Fri.", saturday: "Sat.", sunday: "Sun.",
+    };
+    const key = (frenchDay || "Vendredi").trim().toLowerCase();
+    return state.lang === "en" ? (mapEn[key] || frenchDay) : (mapFr[key] || frenchDay);
   }
 
   function renderDynamicLabels() {
@@ -100,12 +215,30 @@
         : data.brand_kit.domain;
     const sch = data.schedule;
     $("agent-status-text").textContent = sch.autonomous_enabled
-      ? `${t("agent_active")} · ${sch.day.slice(0, 3)}. ${sch.time}`
+      ? `${t("agent_active")} · ${formatShortDay(sch.day)} ${sch.time}`
       : t("disabled");
-    $("csv-loaded-info").textContent = `${data.data_source.players_loaded} ${isEn ? "players loaded" : "joueurs chargés"}`;
+    $("set-autonomous-label").textContent = sch.autonomous_enabled ? t("agent_enabled_pill") : t("agent_paused_pill");
+    const autoPill = $("set-autonomous").closest(".toggle-pill");
+    if (autoPill) autoPill.classList.toggle("is-off", !sch.autonomous_enabled);
+    $("ds-api-token").placeholder = data.data_source.config.has_api_token
+      ? t("saved_hint_token")
+      : "Token / Bearer key";
+    const playersLabel = `${Number(data.data_source.players_loaded || 0).toLocaleString(isEn ? "en-US" : "fr-FR")} ${isEn ? "players" : "joueurs"}`;
+    $("csv-loaded-info").textContent = playersLabel;
+    const loadedPill = $("csv-loaded-pill");
+    if (loadedPill) loadedPill.textContent = playersLabel;
     const odds = data.odds_budget;
     $("odds-cached-label").textContent = `${odds.cached_matches} ${isEn ? "matches cached" : "matchs en cache"}`;
-    $("odds-key-status").textContent = odds.api_key_configured ? "API Key OK" : (isEn ? "Demo mode" : "Mode démo");
+    $("odds-key-status").textContent = odds.api_key_configured ? (isEn ? "API key OK" : "Clé API OK") : (isEn ? "Demo mode" : "Mode démo");
+    if (state.deliverables) {
+      $("sms-char-count").textContent = `${($("sms-textarea").value || "").length} ${t("chars_unit")}`;
+      $("excel-targets-count").textContent = `${state.deliverables.exported_targets_count || 0} ${isEn ? "players (RG excluded)" : "joueurs (RG exclus)"}`;
+    }
+    if (data.brand_kit.has_logo) {
+      $("logo-dropzone-label").textContent = t("logo_uploaded");
+    } else {
+      $("logo-dropzone-label").textContent = t("upload_logo");
+    }
   }
 
   function toggleTheme() {
@@ -132,14 +265,186 @@
     switchView(state.activeView);
   }
 
+  function syncAdminNavVisibility() {
+    const isAdmin = Boolean(state.user && state.user.role === "group_admin");
+    const usersBtn = $("nav-users-btn");
+    if (usersBtn) usersBtn.classList.toggle("hidden", !isAdmin);
+    if (!isAdmin && state.activeView === "users") {
+      state.activeView = "chat";
+    }
+  }
+
   function switchView(viewName) {
+    const isAdmin = Boolean(state.user && state.user.role === "group_admin");
+    if (viewName === "users" && !isAdmin) viewName = "chat";
     state.activeView = viewName;
     const isChat = viewName === "chat";
+    const isSettings = viewName === "settings";
+    const isUsers = viewName === "users";
     $("view-chat").classList.toggle("hidden", !isChat);
-    $("view-settings").classList.toggle("hidden", isChat);
+    $("view-settings").classList.toggle("hidden", !isSettings);
+    $("view-users").classList.toggle("hidden", !isUsers);
     $("nav-chat-btn").classList.toggle("active", isChat);
-    $("nav-settings-btn").classList.toggle("active", !isChat);
-    if (!isChat) loadSettings();
+    $("nav-settings-btn").classList.toggle("active", isSettings);
+    const navUsersBtn = $("nav-users-btn");
+    if (navUsersBtn) navUsersBtn.classList.toggle("active", isUsers);
+    if (isSettings) loadSettings();
+    if (isUsers) loadAdminUsers();
+  }
+
+  function syncNewUserTenantField() {
+    const roleSel = $("new-user-role");
+    const tenantWrap = $("new-user-tenant-wrap");
+    const tenantSel = $("new-user-tenant");
+    if (!roleSel || !tenantWrap || !tenantSel) return;
+    const isGroupAdmin = roleSel.value === "group_admin";
+    tenantWrap.classList.toggle("hidden", isGroupAdmin);
+    tenantSel.disabled = isGroupAdmin;
+  }
+
+  function formatRoleLabel(role) {
+    if (role === "group_admin") return t("role_group_admin");
+    if (role === "crm_operator") return t("role_crm_operator");
+    return t("role_brand_manager");
+  }
+
+  async function loadAdminUsers() {
+    if (!state.user || state.user.role !== "group_admin") return;
+    try {
+      const data = await apiFetch("/api/v1/admin/users");
+      state.adminUsersData = data;
+      renderAdminUsers(data);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function renderAdminUsers(data) {
+    const tbody = $("users-table-body");
+    const countPill = $("users-count-pill");
+    const tenantSel = $("new-user-tenant");
+    if (!tbody || !data) return;
+
+    const users = data.users || [];
+    const tenants = data.tenants || [];
+    if (countPill) {
+      const unit = state.lang === "en"
+        ? (users.length > 1 ? "accounts" : "account")
+        : (users.length > 1 ? "comptes" : "compte");
+      countPill.textContent = `${users.length} ${unit}`;
+    }
+
+    if (tenantSel) {
+      const prevValue = tenantSel.value;
+      tenantSel.innerHTML = "";
+      tenants.forEach((tn) => {
+        const opt = document.createElement("option");
+        opt.value = tn.slug;
+        opt.textContent = tn.name;
+        tenantSel.appendChild(opt);
+      });
+      if (prevValue && tenants.some((tn) => tn.slug === prevValue)) {
+        tenantSel.value = prevValue;
+      }
+      syncNewUserTenantField();
+    }
+
+    tbody.innerHTML = "";
+    users.forEach((usr) => {
+      const isSelf = state.user && usr.id === state.user.id;
+      const tr = document.createElement("tr");
+
+      const tdUser = document.createElement("td");
+      const nameDiv = document.createElement("div");
+      nameDiv.className = "user-cell-name";
+      nameDiv.textContent = usr.full_name;
+      if (isSelf) {
+        const badge = document.createElement("span");
+        badge.className = "you-tag";
+        badge.textContent = t("you_badge");
+        nameDiv.appendChild(badge);
+      }
+      const emailDiv = document.createElement("div");
+      emailDiv.className = "user-cell-email";
+      emailDiv.textContent = usr.email;
+      tdUser.appendChild(nameDiv);
+      tdUser.appendChild(emailDiv);
+
+      const tdRole = document.createElement("td");
+      const roleSpan = document.createElement("span");
+      roleSpan.className = "role-badge" + (usr.role === "group_admin" ? " admin" : "");
+      roleSpan.textContent = formatRoleLabel(usr.role);
+      tdRole.appendChild(roleSpan);
+
+      const tdPlat = document.createElement("td");
+      tdPlat.textContent = usr.role === "group_admin"
+        ? t("user_all_tenants")
+        : (usr.tenant_name || usr.tenant_slug || "—");
+
+      const tdStatus = document.createElement("td");
+      const statusSpan = document.createElement("span");
+      statusSpan.className = usr.is_active ? "status-badge-active" : "status-badge-off";
+      if (usr.is_active) {
+        const dot = document.createElement("span");
+        dot.className = "dot-teal";
+        statusSpan.appendChild(dot);
+      }
+      const statusText = document.createElement("span");
+      statusText.textContent = usr.is_active ? t("status_active") : t("status_disabled");
+      statusSpan.appendChild(statusText);
+      tdStatus.appendChild(statusSpan);
+
+      const tdActions = document.createElement("td");
+      tdActions.className = "ta-right";
+      const actWrap = document.createElement("div");
+      actWrap.className = "user-actions-cell";
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn-outline xs";
+      toggleBtn.disabled = isSelf;
+      toggleBtn.textContent = usr.is_active ? t("action_disable") : t("action_enable");
+      toggleBtn.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/api/v1/admin/users/${usr.id}/status`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ is_active: !usr.is_active }),
+          });
+          showToast(t("toast_user_updated"));
+          await loadAdminUsers();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-danger-ghost";
+      delBtn.disabled = isSelf;
+      delBtn.textContent = t("action_delete");
+      delBtn.addEventListener("click", async () => {
+        if (!window.confirm(t("confirm_delete_user"))) return;
+        try {
+          await apiFetch(`/api/v1/admin/users/${usr.id}`, { method: "DELETE" });
+          showToast(t("toast_user_deleted"));
+          await loadAdminUsers();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      actWrap.appendChild(toggleBtn);
+      actWrap.appendChild(delBtn);
+      tdActions.appendChild(actWrap);
+
+      tr.appendChild(tdUser);
+      tr.appendChild(tdRole);
+      tr.appendChild(tdPlat);
+      tr.appendChild(tdStatus);
+      tr.appendChild(tdActions);
+      tbody.appendChild(tr);
+    });
   }
 
   function updateChatHeader() {
@@ -179,14 +484,14 @@
     sel.disabled = data.allowed_tenants.length <= 1;
     $("tenant-sub").textContent =
       data.allowed_tenants.length > 1
-        ? `${data.allowed_tenants.length} plateformes`
+        ? `${data.allowed_tenants.length} ${state.lang === "en" ? "platforms" : "plateformes"}`
         : data.brand_kit.domain;
     $("tenant-dot").style.background = data.brand_kit.secondary_color || "#10B981";
 
     // Statut agent
     const sch = data.schedule;
     $("agent-status-text").textContent = sch.autonomous_enabled
-      ? `${t("agent_active")} · ${sch.day.slice(0, 3)}. ${sch.time}`
+      ? `${t("agent_active")} · ${formatShortDay(sch.day)} ${sch.time}`
       : t("disabled");
 
     // Carte 1 : Source de données
@@ -194,7 +499,7 @@
     $("ds-api-url").value = data.data_source.config.api_url || "";
     $("ds-api-token").value = "";
     $("ds-api-token").placeholder = data.data_source.config.has_api_token
-      ? "•••••••••••• (enregistré)"
+      ? t("saved_hint_token")
       : "Token / Bearer key";
     $("ds-sql-url").value = data.data_source.config.sql_url || "";
     $("ds-sql-view").value = data.data_source.config.sql_view || "v_kora_players_daily";
@@ -203,7 +508,9 @@
 
     // Carte 2 : Planification & E-mails
     $("set-autonomous").checked = !!sch.autonomous_enabled;
-    $("set-autonomous-label").textContent = sch.autonomous_enabled ? t("enabled") : t("disabled");
+    $("set-autonomous-label").textContent = sch.autonomous_enabled ? t("agent_enabled_pill") : t("agent_paused_pill");
+    const autoPillEl = $("set-autonomous").closest(".toggle-pill");
+    if (autoPillEl) autoPillEl.classList.toggle("is-off", !sch.autonomous_enabled);
     $("set-frequency").value = sch.frequency || "weekly";
     $("set-day").value = sch.day || "Vendredi";
     $("set-time").value = sch.time || "14:00";
@@ -232,9 +539,16 @@
     const odds = data.odds_budget;
     document.querySelectorAll('input[name="odds_mode"]').forEach((r) => {
       r.checked = r.value === odds.mode;
+      const card = r.closest(".radio-card");
+      if (card) card.classList.toggle("selected", r.checked);
     });
-    $("odds-cached-label").textContent = `${odds.cached_matches} ${state.lang === "en" ? "matches cached" : "matchs en cache"}`;
-    $("odds-key-status").textContent = odds.api_key_configured ? "API Key OK" : "Mode démo";
+    const isEn = state.lang === "en";
+    const pPill = $("csv-loaded-pill");
+    if (pPill) {
+      pPill.textContent = `${Number(data.data_source.players_loaded || 0).toLocaleString(isEn ? "en-US" : "fr-FR")} ${isEn ? "players" : "joueurs"}`;
+    }
+    $("odds-cached-label").textContent = `${odds.cached_matches} ${isEn ? "matches cached" : "matchs en cache"}`;
+    $("odds-key-status").textContent = odds.api_key_configured ? (isEn ? "API key OK" : "Clé API OK") : (isEn ? "Demo mode" : "Mode démo");
     const pct = odds.api_key_configured ? Math.min(100, Math.max(12, Math.round((odds.cached_matches / 800) * 100))) : 15;
     $("odds-progress-fill").style.width = `${pct}%`;
   }
@@ -242,6 +556,13 @@
   function renderEmailChips(recipients) {
     const list = $("email-chips-list");
     list.innerHTML = "";
+    if (!recipients.length) {
+      const none = document.createElement("span");
+      none.style.cssText = "font-size:12px;color:var(--subtle);";
+      none.textContent = t("no_recipients");
+      list.appendChild(none);
+      return;
+    }
     recipients.forEach((rec) => {
       const chip = document.createElement("span");
       chip.className = "chip-tag";
@@ -332,8 +653,8 @@
     const box = $("chat-messages");
     box.innerHTML = `
       <div class="welcome-box">
-        <h2>${t("welcome_title")}</h2>
-        <p>${t("welcome_desc")}</p>
+        <h2 data-i18n="welcome_title">${t("welcome_title")}</h2>
+        <p data-i18n="welcome_desc">${t("welcome_desc")}</p>
       </div>
     `;
   }
@@ -355,9 +676,14 @@
       const block = document.createElement("div");
       block.className = "ai-block";
 
+      const author = document.createElement("div");
+      author.className = "ai-author";
+      author.innerHTML = `<span class="ai-k-badge">K</span><span>Kora V3</span>`;
+      block.appendChild(author);
+
       const txt = document.createElement("div");
       txt.className = "ai-text";
-      txt.textContent = msg.content;
+      txt.innerHTML = renderFormattedMarkdown(msg.content);
       block.appendChild(txt);
 
       if (Array.isArray(msg.metrics) && msg.metrics.length > 0) {
@@ -373,6 +699,39 @@
           grid.appendChild(card);
         });
         block.appendChild(grid);
+      }
+
+      if (Array.isArray(msg.rows) && msg.rows.length > 0 && typeof msg.rows[0] === "object") {
+        const cols = Object.keys(msg.rows[0]);
+        if (cols.length > 0) {
+          const wrap = document.createElement("div");
+          wrap.className = "data-table-wrap";
+          const table = document.createElement("table");
+          table.className = "data-table";
+          const thead = document.createElement("thead");
+          const hr = document.createElement("tr");
+          cols.forEach((c) => {
+            const th = document.createElement("th");
+            th.textContent = c.replace(/_/g, " ");
+            hr.appendChild(th);
+          });
+          thead.appendChild(hr);
+          const tbody = document.createElement("tbody");
+          msg.rows.slice(0, 10).forEach((r) => {
+            const tr = document.createElement("tr");
+            cols.forEach((c) => {
+              const td = document.createElement("td");
+              const v = r[c];
+              td.textContent = v === null || v === undefined ? "—" : String(v);
+              tr.appendChild(td);
+            });
+            tbody.appendChild(tr);
+          });
+          table.appendChild(thead);
+          table.appendChild(tbody);
+          wrap.appendChild(table);
+          block.appendChild(wrap);
+        }
       }
 
       if (Array.isArray(msg.steps) && msg.steps.length > 0) {
@@ -415,7 +774,9 @@
     $("chat-send-btn").disabled = true;
 
     appendMessage({ role: "user", content: clean });
-    $("chat-input").value = "";
+    const chatInp = $("chat-input");
+    chatInp.value = "";
+    chatInp.style.height = "auto";
 
     const typing = document.createElement("div");
     typing.className = "typing-pill";
@@ -438,6 +799,7 @@
       appendMessage(resp.message);
       if (resp.deliverables) {
         renderDeliverables(resp.deliverables);
+        setRightCollapsed(false);
       }
       await loadThreads();
     } catch (err) {
@@ -465,7 +827,7 @@
     $("poster-meta-title").textContent = del.title || "";
     $("sms-textarea").value = del.sms_text || "";
     $("sms-mini-text").textContent = del.sms_text || "—";
-    $("sms-char-count").textContent = `${(del.sms_text || "").length} car.`;
+    $("sms-char-count").textContent = `${(del.sms_text || "").length} ${t("chars_unit")}`;
     $("excel-targets-count").textContent = `${del.exported_targets_count || 0} ${state.lang === "en" ? "players (RG excluded)" : "joueurs (RG exclus)"}`;
 
     $("download-pdf-link").href = del.pdf_url;
@@ -491,10 +853,22 @@
     $("auth-theme-btn").addEventListener("click", toggleTheme);
     $("app-theme-btn").addEventListener("click", toggleTheme);
 
+    $("collapse-left-btn").addEventListener("click", () => setLeftCollapsed(true));
+    $("expand-left-btn").addEventListener("click", () => setLeftCollapsed(false));
+    $("expand-left-settings-btn").addEventListener("click", () => setLeftCollapsed(false));
+    $("expand-left-users-btn").addEventListener("click", () => setLeftCollapsed(false));
+    $("toggle-right-btn").addEventListener("click", () => setRightCollapsed(!state.rightCollapsed));
+    $("close-right-btn").addEventListener("click", () => setRightCollapsed(true));
+
     $("toggle-pw-btn").addEventListener("click", () => {
       const inp = $("login-password");
       inp.type = inp.type === "password" ? "text" : "password";
     });
+    $("toggle-new-user-pw-btn").addEventListener("click", () => {
+      const inp = $("new-user-password");
+      inp.type = inp.type === "password" ? "text" : "password";
+    });
+    $("new-user-role").addEventListener("change", syncNewUserTenantField);
     $("forgot-pw-btn").addEventListener("click", () => $("forgot-modal").classList.remove("hidden"));
     $("forgot-close-btn").addEventListener("click", () => $("forgot-modal").classList.add("hidden"));
 
@@ -513,6 +887,7 @@
           }),
         });
         state.user = res.user;
+        syncAdminNavVisibility();
         await bootstrapWorkspace(res.user.tenant_slug);
         showAppView();
       } catch (err) {
@@ -531,12 +906,46 @@
       }
       state.user = null;
       state.activeSlug = null;
+      state.adminUsersData = null;
+      syncAdminNavVisibility();
       showAuthView();
     });
 
     $("tenant-select").addEventListener("change", (ev) => bootstrapWorkspace(ev.target.value));
     $("nav-chat-btn").addEventListener("click", () => switchView("chat"));
     $("nav-settings-btn").addEventListener("click", () => switchView("settings"));
+    $("nav-users-btn").addEventListener("click", () => switchView("users"));
+
+    $("create-user-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const errBox = $("create-user-error");
+      const submitBtn = $("create-user-submit-btn");
+      errBox.classList.add("hidden");
+      submitBtn.disabled = true;
+      const role = $("new-user-role").value;
+      try {
+        await apiFetch("/api/v1/admin/users", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            full_name: $("new-user-name").value.trim(),
+            email: $("new-user-email").value.trim(),
+            password: $("new-user-password").value,
+            role,
+            tenant_slug: role === "group_admin" ? null : $("new-user-tenant").value,
+          }),
+        });
+        $("create-user-form").reset();
+        syncNewUserTenantField();
+        showToast(t("toast_user_created"));
+        await loadAdminUsers();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("hidden");
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
     $("new-chat-btn").addEventListener("click", () => {
       switchView("chat");
       state.activeThreadId = null;
@@ -545,9 +954,20 @@
       loadThreads();
     });
 
+    const chatInputEl = $("chat-input");
+    chatInputEl.addEventListener("input", () => {
+      chatInputEl.style.height = "auto";
+      chatInputEl.style.height = Math.min(chatInputEl.scrollHeight, 160) + "px";
+    });
+    chatInputEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        sendChatMessage(chatInputEl.value);
+      }
+    });
     $("chat-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
-      sendChatMessage($("chat-input").value);
+      sendChatMessage(chatInputEl.value);
     });
     document.querySelectorAll(".q-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
@@ -561,8 +981,65 @@
     });
     $("open-sms-tab-btn").addEventListener("click", () => switchRightTab("sms"));
 
+    const tryCampChatBtn = $("try-campaign-chat-btn");
+    if (tryCampChatBtn) {
+      tryCampChatBtn.addEventListener("click", () => {
+        sendChatMessage(t("prompt_chip_campaign"));
+      });
+    }
+
+    const testCampNowBtn = $("test-campaign-now-btn");
+    if (testCampNowBtn) {
+      testCampNowBtn.addEventListener("click", async () => {
+        const pill = $("test-campaign-status");
+        testCampNowBtn.disabled = true;
+        pill.classList.remove("hidden", "err");
+        pill.textContent = t("test_campaign_running");
+        try {
+          const runRes = await apiFetch(`/api/v1/workspace/${state.activeSlug}/agent/run`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              trigger_source: "manual",
+              language: state.lang,
+              dry_run: false,
+              idempotency_key: `manual_test_${Date.now()}`,
+              refresh_sports: true,
+              use_vision_qa: true,
+            }),
+          });
+          const qaScore = runRes.qa_verdict ? `QA ${runRes.qa_verdict.score}/100` : "OK";
+          const okRun = runRes.status === "completed" || runRes.status === "dry_run_completed";
+          pill.textContent = okRun
+            ? `● ${t("test_campaign_done")} · ${qaScore}`
+            : `× ${runRes.error_message || runRes.status}`;
+          pill.classList.toggle("err", !okRun);
+          showToast(okRun ? `${t("test_campaign_done")} (${qaScore})` : (runRes.error_message || runRes.status), !okRun);
+          if (runRes.campaign_id) {
+            const base = `/api/v1/workspace/${state.activeSlug}/campaigns/${runRes.campaign_id}`;
+            renderDeliverables({
+              campaign_id: runRes.campaign_id,
+              title: runRes.deliverables?.title || "",
+              sms_text: runRes.deliverables?.sms_text || "",
+              exported_targets_count: runRes.deliverables?.exported_targets_count || 0,
+              poster_url: `${base}/poster`,
+              pdf_url: `${base}/pdf`,
+              excel_url: `${base}/excel`,
+              pack_zip_url: `${base}/pack.zip`,
+            });
+          }
+        } catch (err) {
+          pill.textContent = "× " + err.message;
+          pill.classList.add("err");
+          showToast(err.message, true);
+        } finally {
+          testCampNowBtn.disabled = false;
+        }
+      });
+    }
+
     $("sms-textarea").addEventListener("input", (ev) => {
-      $("sms-char-count").textContent = `${ev.target.value.length} car.`;
+      $("sms-char-count").textContent = `${ev.target.value.length} ${t("chars_unit")}`;
     });
     $("sms-copy-btn").addEventListener("click", async () => {
       await navigator.clipboard.writeText($("sms-textarea").value || "");
@@ -607,7 +1084,17 @@
       b.addEventListener("click", () => setSourceTab(b.getAttribute("data-source")));
     });
     $("set-autonomous").addEventListener("change", (ev) => {
-      $("set-autonomous-label").textContent = ev.target.checked ? t("enabled") : t("disabled");
+      $("set-autonomous-label").textContent = ev.target.checked ? t("agent_enabled_pill") : t("agent_paused_pill");
+      const autoPill = ev.target.closest(".toggle-pill");
+      if (autoPill) autoPill.classList.toggle("is-off", !ev.target.checked);
+    });
+    document.querySelectorAll('input[name="odds_mode"]').forEach((radio) => {
+      radio.addEventListener("change", () => {
+        document.querySelectorAll('input[name="odds_mode"]').forEach((r) => {
+          const card = r.closest(".radio-card");
+          if (card) card.classList.toggle("selected", r.checked);
+        });
+      });
     });
     [
       ["set-color-primary", "hex-primary"],
@@ -733,13 +1220,16 @@
   // --- DÉMARRAGE ---
   async function init() {
     applyLang();
+    applySidebarsState();
     bindEvents();
     try {
       const me = await apiFetch("/api/v1/auth/me");
       state.user = me;
+      syncAdminNavVisibility();
       await bootstrapWorkspace(me.tenant_slug);
       showAppView();
     } catch (_err) {
+      syncAdminNavVisibility();
       showAuthView();
     }
   }

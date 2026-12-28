@@ -186,7 +186,7 @@ def run_creative_pack_agent(
         lever=req.lever,
         promo_note=req.promo_note,
         language=req.language,
-        use_prod_fallback=True,
+        use_prod_fallback=(req.trigger_source != "api"),
     )
 
     result = generate_tenant_campaign(

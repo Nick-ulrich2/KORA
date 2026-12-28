@@ -154,15 +154,16 @@ SCHEMA_GUIDE_FOR_LLM = """
 Tu as accès en LECTURE SEULE aux 5 vues virtuelles SQL déjà filtrées sur la plateforme active :
 1. `players` (profil complet des joueurs) :
    player_ref, age, gender, region, primary_device, subscription_tenure_months,
-   favourite_sport, preferred_bet_type, betting_profile, game_genre_preference,
+   favourite_sport, preferred_bet_type, betting_profile (valeurs : 'Casual', 'High-Roller', 'Regular' — PAS 'VIP'), game_genre_preference,
    avg_betting_odds, betting_win_rate, responsible_gambling_flag (0=normal, 1=protégé RG),
    bets_placed_total, avg_bet_usd, total_stake_usd, total_gain_usd, total_ggr,
    payment_method, payment_failures, days_since_last_activity (jours depuis dernière activité : <=7 actif 7j, <=30 actif 30j, >60 inactif),
    gaming_sessions_per_week, loyalty_points, satisfaction_score, churn (0/1), casino_share_ratio (0 à 1).
-2. `churn_scores` (prédictions ML anti-churn) :
-   player_ref, persona, risk_level ('Faible','Modéré','Critique'), churn_risk_pct,
+2. `churn_scores` (prédictions ML anti-churn & personas) :
+   player_ref, persona (valeurs : 'VIP / High-Rollers à Sécuriser', 'Parieurs Sportifs Fidèles', 'Parieurs Sportifs Volatils (À Fidéliser)', 'Passionnés Casino & Crash Games'), risk_level ('Faible','Modéré','Critique'), churn_risk_pct,
    avg_bet_usd, total_stake_usd, days_since_last_activity, payment_failures,
    payment_method, responsible_gambling_flag (0/1), scored_at_utc.
+   ASTUCE : pour les VIP, filtre `churn_scores WHERE persona LIKE '%VIP%'` (ou `players WHERE betting_profile = 'High-Roller'`).
 3. `events` (événements temps réel s'il y en a) :
    player_ref, event_type, vertical, amount_usd, payment_method, event_status, event_at_utc.
 4. `matches_live` (matchs et cotes The Odds API) :
@@ -545,6 +546,61 @@ def _deterministic_sql_fallback(
     return {"answer_text": text, "kpi_cards": [c.model_dump() for c in cards], "sql_executed": scoped, "rows": rows}
 
 
+def _format_cell(val: Any) -> str:
+    if val is None:
+        return "—"
+    if isinstance(val, float):
+        return f"{val:,.2f}".replace(",", " ")
+    return str(val)
+
+
+def _human_label(col_name: str) -> str:
+    return col_name.replace("_", " ").strip().capitalize()
+
+
+def _format_rows_human_readable(
+    rows: list[dict[str, Any]],
+    tenant_name: str,
+    language: str,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Formate les vraies lignes SQL en réponse claire sans jamais masquer les valeurs."""
+    is_en = language == "en"
+    if not rows:
+        empty_msg = (
+            f"No matching records found for {tenant_name}."
+            if is_en
+            else f"Aucun enregistrement correspondant trouvé pour {tenant_name}."
+        )
+        return empty_msg, [KpiCard(label="Results" if is_en else "Résultats", value="0").model_dump()]
+
+    # Construit des cartes KPI directement depuis les 3 premières colonnes de la 1re ligne.
+    first = rows[0]
+    cards: list[KpiCard] = []
+    for col, val in list(first.items())[:3]:
+        cards.append(KpiCard(label=_human_label(col)[:40], value=_format_cell(val)[:30]))
+
+    if len(rows) == 1:
+        details = ", ".join(f"{_human_label(k)} : {_format_cell(v)}" for k, v in first.items())
+        text = (
+            f"Exact result for {tenant_name} — {details}."
+            if is_en
+            else f"Résultat exact pour {tenant_name} — {details}."
+        )
+        return text, [c.model_dump() for c in cards]
+
+    # Plusieurs lignes : aperçu des 3 premières + tableau complet dans `rows`.
+    preview_lines = []
+    for r in rows[:3]:
+        summary = " · ".join(f"{_format_cell(v)}" for v in list(r.values())[:3])
+        preview_lines.append(summary)
+    text = (
+        f"Found {len(rows)} results for {tenant_name} ({' | '.join(preview_lines)})."
+        if is_en
+        else f"Voici les {len(rows)} résultats pour {tenant_name} ({' | '.join(preview_lines)})."
+    )
+    return text, [c.model_dump() for c in cards]
+
+
 def answer_open_question(
     db_target: str | Path,
     tenant_slug: str,
@@ -553,10 +609,14 @@ def answer_open_question(
     settings: Settings | None = None,
     dataset_path_override: Path | None = None,
     llm_fn: Callable[..., Any] | None = None,
+    history_text: str = "",
+    pregenerated_sql: str | None = None,
+    sports_live_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Répond à toute question libre en utilisant des requêtes SQL lecture seule isolées."""
+    """Répond à toute question libre en utilisant des requêtes SQL lecture seule isolées (+ API-Football si fourni)."""
     clean_slug = tenant_slug.strip().lower()
     active_settings = settings or get_settings()
+    now_utc_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     with get_connection(db_target) as conn:
         tenant = conn.execute(
@@ -577,67 +637,92 @@ def answer_open_question(
     if not use_live_llm:
         return _deterministic_sql_fallback(db_target, tenant_id, tenant_name, question, language)
 
-    # Étape 1 : demander à Gemini de produire une requête SELECT sécurisée.
-    try:
-        sql_plan, _model_sql = effective_llm(
-            user_prompt=(
-                f"Plateforme active : {tenant_name}\n"
-                f"Question du marketeur : {question}\n"
-                "Produis une requête SELECT exacte pour répondre à cette question."
-            ),
-            system_prompt=(
-                "Tu es un Data Analyst SQL expert et rigoureux. "
-                "Tu n'écris QUE des requêtes SELECT strictement valides sur les 5 vues virtuelles.\n"
-                + SCHEMA_GUIDE_FOR_LLM
-            ),
-            response_schema=SqlPlanDraft,
-            temperature=0.0,
-            use_prod_fallback=True,
-            settings=active_settings,
-        )
-        scoped_sql, rows = execute_readonly_query(db_target, tenant_id, sql_plan.sql_query)
-    except Exception as exc:
-        logger.warning("Analyst SQL fallback déterministe (%s)", exc)
-        return _deterministic_sql_fallback(db_target, tenant_id, tenant_name, question, language)
+    # Étape 1 : réutiliser le SQL déjà produit en 1 passe, sinon demander à Gemini.
+    scoped_sql: str | None = None
+    rows: list[dict[str, Any]] = []
+    if pregenerated_sql and pregenerated_sql.strip():
+        try:
+            scoped_sql, rows = execute_readonly_query(db_target, tenant_id, pregenerated_sql.strip())
+        except Exception as exc:
+            logger.warning("SQL pré-généré invalide (%s) — régénération.", exc)
 
-    # Étape 2 : reformuler les vrais chiffres SQL en réponse claire FR ou EN.
+    if scoped_sql is None:
+        try:
+            sql_plan, _model_sql = effective_llm(
+                user_prompt=(
+                    f"Date/heure actuelle : {now_utc_str}\n"
+                    f"Plateforme active : {tenant_name}\n"
+                    f"Historique récent :\n{history_text or '(aucun)'}\n\n"
+                    f"Question du marketeur : {question}\n"
+                    "Produis une requête SELECT exacte pour répondre à cette question. "
+                    "Pour un « prochain » événement, filtre kickoff_at_utc >= '"
+                    f"{now_utc_str.replace(' UTC', '')}'."
+                ),
+                system_prompt=(
+                    "Tu es un Data Analyst SQL expert et rigoureux. "
+                    "Tu n'écris QUE des requêtes SELECT strictement valides sur les 5 vues virtuelles.\n"
+                    + SCHEMA_GUIDE_FOR_LLM
+                ),
+                response_schema=SqlPlanDraft,
+                temperature=0.0,
+                use_prod_fallback=False,
+                settings=active_settings,
+                max_models=2,
+            )
+            scoped_sql, rows = execute_readonly_query(db_target, tenant_id, sql_plan.sql_query)
+        except Exception as exc:
+            logger.warning("Analyst SQL fallback déterministe (%s)", exc)
+            return _deterministic_sql_fallback(db_target, tenant_id, tenant_name, question, language)
+
+    # Étape 2 : reformuler les vrais chiffres SQL + contexte temps réel API-Football (max_models=1 = rapide !).
     try:
         lang_label = "anglais simple et clair" if language == "en" else "français simple et clair"
-        preview_rows = rows[:20]
+        preview_rows = rows[:15]
+        live_block = ""
+        if sports_live_context:
+            live_block = (
+                f"\nDonnées FOOTBALL TEMPS RÉEL (API-Football, fiables à la minute) :\n"
+                f"{sports_live_context}\n"
+            )
         draft, model_used = effective_llm(
             user_prompt=(
+                f"Date/heure actuelle : {now_utc_str}\n"
                 f"Plateforme : {tenant_name}\n"
+                f"Historique récent :\n{history_text or '(aucun)'}\n"
                 f"Question : {question}\n"
-                f"Requête exécutée : {scoped_sql}\n"
+                f"Requête SQL exécutée : {scoped_sql}\n"
                 f"Résultats réels SQL ({len(rows)} lignes) : {preview_rows}\n"
-                f"Rédige la réponse en {lang_label}. N'invente AUCUN chiffre absent des résultats."
+                f"{live_block}\n"
+                f"Rédige une réponse complète, précise et honnête en {lang_label}.\n"
+                "- N'invente AUCUN chiffre ni nom absent des résultats.\n"
+                "- Réponds à TOUTES les sous-questions posées (si une info manque, ex: chrono d'un match de cricket/basket ou compos foot pas encore publiées, dis-le clairement).\n"
+                "- Cites les valeurs exactes (ex: identifiant player_ref SUB-XXXXX, mise, minute exacte, temps restant, score)."
             ),
             system_prompt=(
                 "Tu es Kora, l'assistant marketing et data analyst pour plateformes de paris sportifs. "
-                "Sois bref, clair, orienté action, avec des chiffres 100% fidèles au résultat SQL. "
+                "Sois clair, honnête, bien ordonné et précis avec des chiffres 100 % fidèles aux résultats réels. "
+                "Commence par une phrase directe, puis utilise des puces Markdown (`- **Titre** : valeur`) dès qu'il y a plusieurs éléments ou catégories. "
                 "Ajoute jusqu'à 3 cartes KPI compactes."
             ),
             response_schema=AnalystAnswerDraft,
             temperature=0.1,
-            use_prod_fallback=True,
+            use_prod_fallback=False,
             settings=active_settings,
+            max_models=1,
         )
         return {
             "answer_text": draft.answer_text,
             "kpi_cards": [c.model_dump() for c in draft.kpi_cards[:3]],
             "sql_executed": scoped_sql,
-            "rows": rows[:20],
+            "rows": rows[:10],
             "model_used": model_used,
         }
     except Exception as exc:
-        logger.warning("Reformulation Analyst fallback (%s)", exc)
+        logger.warning("Reformulation Analyst fallback humain (%s)", exc)
+        fallback_text, fallback_cards = _format_rows_human_readable(rows, tenant_name, language)
         return {
-            "answer_text": (
-                f"Query returned {len(rows)} result(s) for {tenant_name}."
-                if language == "en"
-                else f"La requête a retourné {len(rows)} résultat(s) réel(s) pour {tenant_name}."
-            ),
-            "kpi_cards": [KpiCard(label="Results" if language == "en" else "Résultats", value=str(len(rows))).model_dump()],
+            "answer_text": fallback_text,
+            "kpi_cards": fallback_cards,
             "sql_executed": scoped_sql,
-            "rows": rows[:20],
+            "rows": rows[:10],
         }

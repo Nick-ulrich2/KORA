@@ -69,9 +69,9 @@ DEFAULT_USERS = [
     {
         "id": "usr_group_admin",
         "tenant_id": None,
-        "email": "admin@bet-group.local",
+        "email": "admin@kora.com",
         "full_name": "Admin Groupe",
-        "password": os.getenv("DEV_ADMIN_PASSWORD", "AdminPass#2026"),
+        "password": os.getenv("DEV_ADMIN_PASSWORD", "admin123456789"),
         "role": "group_admin",
     },
     {
@@ -105,11 +105,37 @@ def _row_to_user_out(user_row, tenant_slug: str) -> UserOut:
 
 
 def seed_default_users(db_target: str | Path) -> int:
-    """Insère les comptes de test par défaut avec mots de passe hachés (sans doublon)."""
+    """Insère les comptes de test par défaut avec mots de passe hachés (sans doublon).
+
+    Pour le compte `usr_group_admin` en environnement local, synchronise également
+    une éventuelle ancienne adresse `admin@bet-group.local` vers `admin@kora.com`.
+    """
     inserted = 0
     with get_connection(db_target) as conn:
         for user in DEFAULT_USERS:
             pwd_hash = hash_password(user["password"])
+            if user["id"] == "usr_group_admin":
+                existing_admin = conn.execute(
+                    "SELECT id, email FROM users WHERE id = ?",
+                    (user["id"],),
+                ).fetchone()
+                if existing_admin is not None:
+                    if existing_admin["email"] in {"admin@bet-group.local", "admin@kora.com"}:
+                        conn.execute(
+                            """
+                            UPDATE users
+                            SET email = ?, password_hash = ?, full_name = ?, role = ?, is_active = 1
+                            WHERE id = ?
+                            """,
+                            (
+                                user["email"],
+                                pwd_hash,
+                                user["full_name"],
+                                user["role"],
+                                user["id"],
+                            ),
+                        )
+                    continue
             cur = conn.execute(
                 """
                 INSERT INTO users (id, tenant_id, email, full_name, password_hash, role, is_active)

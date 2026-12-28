@@ -1,72 +1,112 @@
 <!DOCTYPE html>
-<html lang="fr" data-theme="light">
+<html lang="fr" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kora V3 — Assistant Marketing IA</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='Arial,sans-serif' font-weight='900' font-size='20' fill='%23DC2626'%3ER%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" type="image/png" href="/ui/kora_favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/ui/styles.css" />
 </head>
 <body>
-  <!-- ÉCRAN 1 : CONNEXION -->
-  <div id="view-auth" class="auth-screen hidden">
-    <div class="auth-topbar">
-      <button type="button" class="ctrl-pill" id="auth-lang-btn" title="Langue">
-        <span class="lang-fr">FR</span><span class="sep">/</span><span class="lang-en">EN</span>
-      </button>
-      <button type="button" class="ctrl-pill" id="auth-theme-btn">
-        <span class="theme-icon"></span>
-        <span data-i18n="toggle_theme_label">Mode sombre</span>
-      </button>
-    </div>
-
-    <div class="auth-card">
-      <div class="auth-brand">
-        <div class="kora-wordmark lg">KO<span class="kora-r">R</span>A</div>
-        <h1 data-i18n="auth_title">Connexion à Kora</h1>
-        <p data-i18n="auth_subtitle">Espace multi-plateformes sécurisé</p>
+  <!-- ÉCRAN 1 : CONNEXION SPLIT-SCREEN -->
+  <div id="view-auth" class="auth-split hidden">
+    <aside class="auth-hero">
+      <div class="auth-hero-top">
+        <div class="kora-logo-wrap md">
+          <img class="kora-logo-img logo-for-light" src="/ui/kora_logo_light_bg.png" alt="Kora" />
+          <img class="kora-logo-img logo-for-dark" src="/ui/kora_logo_dark_bg.png" alt="Kora" />
+        </div>
       </div>
 
-      <form id="login-form" autocomplete="on">
-        <div class="field">
-          <label for="login-email" data-i18n="email_label">Adresse e-mail</label>
-          <input id="login-email" type="email" required placeholder="manager@bet-platform-1.local" autocomplete="username" />
+      <div class="auth-hero-center">
+        <div class="status-pill">
+          <span class="dot-teal"></span>
+          <span data-i18n="hero_pill">Agent actif · Ven. 14:00</span>
+        </div>
+        <h2 data-i18n="hero_headline">Pilotez vos campagnes iGaming avec précision.</h2>
+        <p data-i18n="hero_desc">Interrogez vos données joueurs en lecture seule et générez vos packs multi-canaux — affiche, SMS, PDF et Excel — depuis un espace unifié.</p>
+      </div>
+
+      <div class="auth-hero-meta">
+        <div>
+          <span class="meta-k" data-i18n="hero_meta_sql_k">MODÈLE SQL</span>
+          <strong class="meta-v" data-i18n="hero_meta_sql_v">38 variables joueurs</strong>
+        </div>
+        <div>
+          <span class="meta-k" data-i18n="hero_meta_arch_k">ARCHITECTURE</span>
+          <strong class="meta-v" data-i18n="hero_meta_arch_v">Multi-plateformes isolé</strong>
+        </div>
+      </div>
+    </aside>
+
+    <section class="auth-panel">
+      <div class="auth-topbar">
+        <button type="button" class="ctrl-pill" id="auth-lang-btn" title="Langue">
+          <span class="lang-fr">FR</span><span class="sep">|</span><span class="lang-en">EN</span>
+        </button>
+        <button type="button" class="ctrl-pill" id="auth-theme-btn">
+          <span class="theme-icon"></span>
+          <span data-i18n="toggle_theme_label">Mode clair</span>
+        </button>
+      </div>
+
+      <div class="auth-card">
+        <div class="auth-card-head">
+          <h1 data-i18n="auth_title">Connexion à Kora</h1>
+          <p data-i18n="auth_subtitle">Espace multi-plateformes sécurisé</p>
         </div>
 
-        <div class="field">
-          <label for="login-password" data-i18n="password_label">Mot de passe</label>
-          <div class="input-with-icon">
-            <input id="login-password" type="password" required placeholder="••••••••••••" autocomplete="current-password" />
-            <button type="button" class="icon-btn" id="toggle-pw-btn" aria-label="Afficher le mot de passe">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-            </button>
+        <form id="login-form" autocomplete="on">
+          <div class="field">
+            <label for="login-email" data-i18n="email_label">Adresse e-mail</label>
+            <div class="input-with-icons">
+              <span class="field-lead-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+              </span>
+              <input id="login-email" type="email" required placeholder="admin@kora.com" autocomplete="username" />
+            </div>
           </div>
+
+          <div class="field">
+            <div class="label-split">
+              <label for="login-password" data-i18n="password_label">Mot de passe</label>
+              <button type="button" class="link-btn crimson" id="forgot-pw-btn" data-i18n="forgot_password">Mot de passe oublié ?</button>
+            </div>
+            <div class="input-with-icons has-trail">
+              <span class="field-lead-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </span>
+              <input id="login-password" type="password" required placeholder="••••••••••••" autocomplete="current-password" />
+              <button type="button" class="icon-btn trail-btn" id="toggle-pw-btn" aria-label="Afficher le mot de passe">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="login-remember" type="checkbox" checked />
+            <span data-i18n="remember_me">Se souvenir de moi</span>
+          </label>
+
+          <div id="login-error" class="form-error hidden"></div>
+
+          <button type="submit" class="btn-primary full" id="login-submit-btn">
+            <span data-i18n="sign_in">Se connecter</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+          </button>
+        </form>
+
+        <div class="auth-footer-note">
+          <svg class="shield-teal" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span data-i18n="auth_security_note">Accès sécurisé et isolé par plateforme</span>
         </div>
-
-        <div class="forgot-row">
-          <button type="button" class="link-btn" id="forgot-pw-btn" data-i18n="forgot_password">Mot de passe oublié ?</button>
-        </div>
-
-        <label class="checkbox-row">
-          <input id="login-remember" type="checkbox" checked />
-          <span data-i18n="remember_me">Se souvenir de moi</span>
-        </label>
-
-        <div id="login-error" class="form-error hidden"></div>
-
-        <button type="submit" class="btn-primary full" id="login-submit-btn" data-i18n="sign_in">Se connecter</button>
-      </form>
-
-      <div class="auth-footer-note">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        <span data-i18n="auth_security_note">Accès sécurisé et isolé par plateforme</span>
       </div>
-    </div>
 
-    <div class="auth-version">Kora V3 · Assistant Marketing IA</div>
+      <div class="auth-version">Kora V3 · Assistant Marketing IA</div>
+    </section>
   </div>
 
   <!-- APPLICATION PRINCIPALE (SIDEBAR + CHAT OU RÉGLAGES) -->
@@ -74,25 +114,30 @@
     <aside class="sidebar" id="sidebar">
       <div class="sb-top">
         <div class="sb-brand-row">
-          <div class="kora-wordmark sm">KO<span class="kora-r">R</span>A</div>
-          <span class="v3-chip">V3</span>
+          <div class="kora-logo-wrap sm">
+            <img class="kora-logo-img logo-for-light" src="/ui/kora_logo_light_bg.png" alt="Kora" />
+            <img class="kora-logo-img logo-for-dark" src="/ui/kora_logo_dark_bg.png" alt="Kora" />
+          </div>
+          <button type="button" class="icon-btn sb-collapse-btn" id="collapse-left-btn" title="Réduire le menu" aria-label="Réduire le menu">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          </button>
         </div>
 
         <div class="tenant-box">
           <div class="tenant-current">
-            <span class="dot-green" id="tenant-dot"></span>
+            <span class="dot-teal" id="tenant-dot"></span>
             <select id="tenant-select" aria-label="Plateforme active"></select>
           </div>
           <div class="tenant-sub" id="tenant-sub">—</div>
         </div>
 
         <div class="status-pill" id="agent-status-pill">
-          <span class="dot-green"></span>
+          <span class="dot-teal"></span>
           <span id="agent-status-text" data-i18n="agent_active">Agent actif</span>
         </div>
 
         <button type="button" class="new-chat-btn" id="new-chat-btn">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span data-i18n="new_chat">Nouvelle discussion</span>
         </button>
       </div>
@@ -104,21 +149,25 @@
 
       <div class="sb-bottom">
         <button type="button" class="nav-btn" id="nav-chat-btn">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           <span data-i18n="nav_chat">Assistant Chat</span>
         </button>
         <button type="button" class="nav-btn" id="nav-settings-btn">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span data-i18n="nav_settings">Réglages</span>
+        </button>
+        <button type="button" class="nav-btn hidden" id="nav-users-btn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span data-i18n="nav_users">Utilisateurs</span>
         </button>
 
         <div class="sb-utils">
           <button type="button" class="util-pill" id="app-lang-btn">
-            <span class="lang-fr">FR</span><span class="sep">/</span><span class="lang-en">EN</span>
+            <span class="lang-fr">FR</span><span class="sep">|</span><span class="lang-en">EN</span>
           </button>
           <button type="button" class="util-pill" id="app-theme-btn">
             <span class="theme-icon"></span>
-            <span data-i18n="toggle_theme_short">Sombre</span>
+            <span data-i18n="toggle_theme_short">Clair</span>
           </button>
         </div>
 
@@ -134,10 +183,19 @@
       <main class="chat-col">
         <header class="chat-header">
           <div class="chat-header-title">
-            <span class="dot-green"></span>
+            <button type="button" class="icon-btn hidden" id="expand-left-btn" title="Ouvrir le menu" aria-label="Ouvrir le menu">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+            </button>
+            <span class="dot-teal"></span>
             <span id="chat-header-label">Kora V3</span>
           </div>
-          <span class="mode-badge" data-i18n="readonly_sql_badge">Mode Libre · Lecture seule SQL</span>
+          <div class="chat-header-right">
+            <span class="mode-badge" data-i18n="readonly_sql_badge">Mode Libre · Lecture seule SQL</span>
+            <button type="button" class="header-toggle-btn" id="toggle-right-btn" aria-label="Afficher ou masquer les livrables">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+              <span data-i18n="deliverables_btn">Livrables</span>
+            </button>
+          </div>
         </header>
 
         <div id="chat-messages" class="chat-messages"></div>
@@ -151,7 +209,7 @@
           </div>
 
           <form id="chat-form" class="composer-bar">
-            <input id="chat-input" type="text" autocomplete="off" data-i18n-placeholder="chat_placeholder" placeholder="Parler à Kora..." />
+            <textarea id="chat-input" rows="1" autocomplete="off" data-i18n-placeholder="chat_placeholder" placeholder="Parler à Kora..."></textarea>
             <button type="submit" class="send-btn" id="chat-send-btn" aria-label="Envoyer">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
             </button>
@@ -159,23 +217,28 @@
         </div>
       </main>
 
-      <section class="right-pane">
-        <div class="tabs-bar">
-          <button type="button" class="tab-btn active" data-tab="poster" data-i18n="tab_poster">Affiche</button>
-          <button type="button" class="tab-btn" data-tab="sms" data-i18n="tab_sms">SMS</button>
-          <button type="button" class="tab-btn" data-tab="files" data-i18n="tab_files">PDF & Excel</button>
+      <section class="right-pane" id="right-pane">
+        <div class="right-pane-top">
+          <div class="tabs-bar">
+            <button type="button" class="tab-btn active" data-tab="poster" data-i18n="tab_poster">Affiche</button>
+            <button type="button" class="tab-btn" data-tab="sms" data-i18n="tab_sms">SMS</button>
+            <button type="button" class="tab-btn" data-tab="files" data-i18n="tab_files">PDF & Excel</button>
+          </div>
+          <button type="button" class="icon-btn" id="close-right-btn" title="Réduire le panneau" aria-label="Réduire le panneau">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
         </div>
 
         <div id="deliverables-empty" class="deliverables-empty">
           <div class="empty-icon">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
           </div>
           <h3 data-i18n="empty_pack_title">Aucun pack affiché</h3>
           <p data-i18n="empty_pack_desc">Demandez une campagne dans le chat pour voir l'affiche, le SMS, le PDF et l'Excel ici.</p>
+          <button type="button" class="btn-primary sm" id="try-campaign-chat-btn" data-i18n="try_campaign_now">Essayer une campagne maintenant</button>
         </div>
 
         <div id="deliverables-content" class="deliverables-content hidden">
-          <!-- Onglet Affiche -->
           <div class="tab-panel" id="panel-poster">
             <div class="poster-preview-box">
               <img id="poster-img" src="" alt="Affiche campagne" />
@@ -183,7 +246,6 @@
             <div class="poster-meta" id="poster-meta-title">—</div>
           </div>
 
-          <!-- Onglet SMS -->
           <div class="tab-panel hidden" id="panel-sms">
             <div class="sms-editor-card">
               <label for="sms-textarea" data-i18n="sms_editable_label">SMS modifiable</label>
@@ -198,7 +260,6 @@
             </div>
           </div>
 
-          <!-- Onglet PDF & Excel -->
           <div class="tab-panel hidden" id="panel-files">
             <div class="file-card">
               <div>
@@ -223,7 +284,6 @@
             </div>
           </div>
 
-          <!-- Résumé SMS visible sous l'affiche -->
           <div class="sms-mini-card" id="sms-mini-card">
             <div class="sms-mini-head">
               <span data-i18n="sms_editable_label">SMS modifiable</span>
@@ -248,15 +308,20 @@
       </section>
     </div>
 
-    <!-- ÉCRAN 3 : RÉGLAGES · PLATEFORME (GRILLE 2x2) -->
+    <!-- ÉCRAN 3 : RÉGLAGES · PLATEFORME (GRILLE 2x2 COMPACTE) -->
     <main id="view-settings" class="settings-screen hidden">
       <div class="settings-header">
-        <div>
-          <h1 id="settings-title">Réglages</h1>
-          <p id="settings-subtitle" data-i18n="settings_saved_hint">Toutes les modifications sont enregistrées par plateforme</p>
+        <div class="settings-title-wrap">
+          <button type="button" class="icon-btn hidden" id="expand-left-settings-btn" title="Ouvrir le menu" aria-label="Ouvrir le menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          </button>
+          <div>
+            <h1 id="settings-title">Réglages</h1>
+            <p id="settings-subtitle" data-i18n="settings_saved_hint">Toutes les modifications sont enregistrées individuellement par plateforme.</p>
+          </div>
         </div>
         <button type="button" class="btn-primary" id="save-settings-btn">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
           <span data-i18n="save">Enregistrer</span>
         </button>
       </div>
@@ -264,10 +329,14 @@
       <div class="settings-grid">
         <!-- Carte 1 : Source de données joueurs -->
         <div class="s-card">
-          <h2 data-i18n="card_data_source">Source de données joueurs</h2>
+          <div class="card-head-row">
+            <h2 data-i18n="card_data_source">Source de données joueurs</h2>
+            <span class="status-pill sm" id="csv-loaded-pill">10 300 joueurs</span>
+          </div>
+
           <div class="seg-tabs" id="source-tabs">
             <button type="button" class="seg-tab" data-source="api_rest">API REST</button>
-            <button type="button" class="seg-tab" data-source="sql_readonly" data-i18n="src_sql">SQL lecture seule</button>
+            <button type="button" class="seg-tab" data-source="sql_readonly" data-i18n="src_sql">SQL</button>
             <button type="button" class="seg-tab" data-source="webhook">Webhook</button>
             <button type="button" class="seg-tab" data-source="csv">CSV</button>
           </div>
@@ -303,43 +372,46 @@
           </div>
 
           <div id="src-fields-csv" class="src-panel hidden">
-            <p class="helper-text" id="csv-loaded-info">0 joueurs chargés</p>
-            <label class="dropzone sm">
+            <label class="dropzone tall">
               <input type="file" id="csv-upload-input" accept=".csv" hidden />
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
               <span data-i18n="import_csv_btn">Importer un fichier CSV joueurs</span>
             </label>
+            <p class="hidden" id="csv-loaded-info">0 joueurs chargés</p>
           </div>
 
-          <div class="test-row">
-            <button type="button" class="btn-outline sm" id="test-source-btn" data-i18n="test_connection">Tester la connexion</button>
-            <span class="conn-pill hidden" id="test-source-status"></span>
+          <div class="card-foot-row">
+            <div class="test-inline">
+              <button type="button" class="btn-outline sm" id="test-source-btn" data-i18n="test_connection">Tester la connexion</button>
+              <span class="conn-pill hidden" id="test-source-status"></span>
+            </div>
+            <span class="foot-hint" data-i18n="sql_view_ready">Vue SQL prête</span>
           </div>
         </div>
 
         <!-- Carte 2 : Planification & E-mails -->
         <div class="s-card">
-          <h2 data-i18n="card_schedule">Planification & E-mails</h2>
-          <div class="toggle-row">
-            <span class="t-label" data-i18n="autonomous_agent">Agent autonome</span>
-            <label class="switch-wrap">
+          <div class="card-head-row">
+            <h2 data-i18n="card_schedule">Planification & E-mails</h2>
+            <label class="status-pill sm toggle-pill">
               <input type="checkbox" id="set-autonomous" />
-              <span class="switch-slider"></span>
-              <span id="set-autonomous-label" data-i18n="enabled">Activé</span>
+              <span class="dot-teal"></span>
+              <span id="set-autonomous-label" data-i18n="agent_enabled_pill">Agent activé</span>
             </label>
           </div>
 
           <div class="field">
             <label data-i18n="email_recipients">Destinataires e-mail</label>
-            <div class="chips-list" id="email-chips-list"></div>
             <div class="inline-add">
               <input id="add-email-input" type="email" placeholder="marketing@plateforme.com" />
               <button type="button" class="btn-outline sm" id="add-email-btn" data-i18n="add">Ajouter</button>
             </div>
+            <div class="chips-list" id="email-chips-list"></div>
           </div>
 
-          <div class="two-cols">
+          <div class="three-cols">
             <div class="field">
-              <label for="set-frequency" data-i18n="frequency_label">Cadence</label>
+              <label for="set-frequency" data-i18n="frequency_label">Fréquence</label>
               <select id="set-frequency">
                 <option value="daily" data-i18n="freq_daily">Quotidien</option>
                 <option value="weekly" data-i18n="freq_weekly">Hebdomadaire</option>
@@ -348,7 +420,15 @@
             </div>
             <div class="field">
               <label for="set-day" data-i18n="day_label">Jour</label>
-              <input id="set-day" type="text" placeholder="Vendredi" />
+              <select id="set-day">
+                <option value="Lundi" data-i18n="day_mon">Lundi</option>
+                <option value="Mardi" data-i18n="day_tue">Mardi</option>
+                <option value="Mercredi" data-i18n="day_wed">Mercredi</option>
+                <option value="Jeudi" data-i18n="day_thu">Jeudi</option>
+                <option value="Vendredi" data-i18n="day_fri">Vendredi</option>
+                <option value="Samedi" data-i18n="day_sat">Samedi</option>
+                <option value="Dimanche" data-i18n="day_sun">Dimanche</option>
+              </select>
             </div>
             <div class="field">
               <label for="set-time" data-i18n="time_label">Heure</label>
@@ -363,33 +443,38 @@
               <option value="en">English</option>
             </select>
           </div>
+
+          <div class="card-foot-row">
+            <button type="button" class="btn-outline sm" id="test-campaign-now-btn" data-i18n="test_campaign_now">Tester la campagne maintenant</button>
+            <span class="conn-pill hidden" id="test-campaign-status"></span>
+          </div>
         </div>
 
-        <!-- Carte 3 : Kit Marque Blanche -->
+        <!-- Carte 3 : Kit de marque White-Label -->
         <div class="s-card">
-          <h2 data-i18n="card_brand_kit">Kit Marque Blanche</h2>
+          <h2 data-i18n="card_brand_kit">Kit de marque White-Label</h2>
           <label class="dropzone" id="logo-dropzone">
             <input type="file" id="logo-upload-input" accept="image/png,image/jpeg,image/webp" hidden />
             <img id="brand-logo-preview" class="logo-preview hidden" alt="Logo marque" />
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             <span id="logo-dropzone-label" data-i18n="upload_logo">Importer le logo de la plateforme</span>
           </label>
 
           <div class="field">
-            <label data-i18n="brand_colors">Couleurs de la marque</label>
+            <label data-i18n="brand_colors">Couleurs de marque</label>
             <div class="colors-row">
               <label class="color-card">
-                <input type="color" id="set-color-primary" value="#1E3A8A" />
+                <input type="color" id="set-color-primary" value="#B10036" />
                 <div>
                   <span class="c-name" data-i18n="color_primary">Primaire</span>
-                  <span class="c-hex" id="hex-primary">#1E3A8A</span>
+                  <span class="c-hex" id="hex-primary">#B10036</span>
                 </div>
               </label>
               <label class="color-card">
-                <input type="color" id="set-color-secondary" value="#10B981" />
+                <input type="color" id="set-color-secondary" value="#18181B" />
                 <div>
                   <span class="c-name" data-i18n="color_secondary">Secondaire</span>
-                  <span class="c-hex" id="hex-secondary">#10B981</span>
+                  <span class="c-hex" id="hex-secondary">#18181B</span>
                 </div>
               </label>
               <label class="color-card">
@@ -402,41 +487,129 @@
             </div>
           </div>
 
-          <div class="field">
-            <label for="set-domain" data-i18n="domain_label">Domaine commercial</label>
-            <input id="set-domain" type="text" placeholder="play.plateforme.com" />
-          </div>
-
-          <div class="field">
-            <label for="set-payments" data-i18n="payments_label">Moyens de paiement (séparés par des virgules)</label>
-            <input id="set-payments" type="text" placeholder="EcoCash, OneMoney, Mobile Money" />
+          <div class="two-cols-even">
+            <div class="field">
+              <label for="set-domain" data-i18n="domain_label">Domaine commercial</label>
+              <input id="set-domain" type="text" placeholder="play.plateforme.com" />
+            </div>
+            <div class="field">
+              <label for="set-payments" data-i18n="payments_label">Méthodes de paiement</label>
+              <input id="set-payments" type="text" placeholder="EcoCash, OneMoney, InnBucks" />
+            </div>
           </div>
         </div>
 
-        <!-- Carte 4 : Budget API The Odds -->
+        <!-- Carte 4 : Budget The Odds API -->
         <div class="s-card">
-          <h2 data-i18n="card_odds_budget">Budget API The Odds</h2>
-          <label class="radio-card">
+          <h2 data-i18n="card_odds_budget">Budget The Odds API</h2>
+          <label class="radio-card" id="radio-card-eco">
             <input type="radio" name="odds_mode" value="eco" checked />
             <div>
-              <div class="r-title" data-i18n="odds_eco_title">Mode Éco (Direct + Cache SQL)</div>
-              <div class="r-sub" data-i18n="odds_eco_sub">Zéro crédit consommé lorsque le cache est récent.</div>
+              <div class="r-title" data-i18n="odds_eco_title">Mode Éco (Live + Cache SQL)</div>
+              <div class="r-sub" data-i18n="odds_eco_sub">Aucun crédit consommé lorsque le cache est récent.</div>
             </div>
           </label>
-          <label class="radio-card">
+          <label class="radio-card" id="radio-card-full">
             <input type="radio" name="odds_mode" value="full" />
             <div>
               <div class="r-title" data-i18n="odds_full_title">Mode Complet (Toutes compétitions)</div>
-              <div class="r-sub" data-i18n="odds_full_sub">Synchronise toutes les ligues actives (consomme plus de crédits).</div>
+              <div class="r-sub" data-i18n="odds_full_sub">Synchronise chaque ligue active (consomme plus de crédits).</div>
             </div>
           </label>
 
           <div class="quota-box">
             <div class="quota-head">
               <span id="odds-cached-label">—</span>
-              <span id="odds-key-status">—</span>
+              <span class="quota-ok" id="odds-key-status">—</span>
             </div>
-            <div class="progress-track"><div class="progress-fill" id="odds-progress-fill" style="width: 72%;"></div></div>
+            <div class="progress-track"><div class="progress-fill" id="odds-progress-fill" style="width: 30%;"></div></div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ÉCRAN 4 : GESTION DES UTILISATEURS (ADMIN UNIQUEMENT) -->
+    <main id="view-users" class="settings-screen hidden">
+      <div class="settings-header">
+        <div class="settings-title-wrap">
+          <button type="button" class="icon-btn hidden" id="expand-left-users-btn" title="Ouvrir le menu" aria-label="Ouvrir le menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          </button>
+          <div>
+            <h1 data-i18n="users_title">Gestion des utilisateurs</h1>
+            <p data-i18n="users_subtitle">Créez et pilotez les comptes autorisés sur vos plateformes.</p>
+          </div>
+        </div>
+        <span class="status-pill sm" id="users-count-pill">0</span>
+      </div>
+
+      <div class="users-grid">
+        <!-- Carte gauche : Création de compte -->
+        <div class="s-card">
+          <h2 data-i18n="users_create_card">Créer un utilisateur</h2>
+          <form id="create-user-form" autocomplete="off">
+            <div class="field">
+              <label for="new-user-name" data-i18n="user_fullname">Nom complet</label>
+              <input id="new-user-name" type="text" required minlength="2" maxlength="100" placeholder="Ex : Marie Nguemo" />
+            </div>
+
+            <div class="field">
+              <label for="new-user-email" data-i18n="user_email">Adresse e-mail</label>
+              <input id="new-user-email" type="email" required placeholder="marie@plateforme.com" />
+            </div>
+
+            <div class="field">
+              <label for="new-user-password" data-i18n="user_password">Mot de passe</label>
+              <div class="input-with-icons has-trail">
+                <input id="new-user-password" type="password" required minlength="8" maxlength="128" placeholder="••••••••" />
+                <button type="button" class="icon-btn trail-btn" id="toggle-new-user-pw-btn" aria-label="Afficher le mot de passe">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+              <span class="helper-text" data-i18n="user_password_hint">8 caractères minimum</span>
+            </div>
+
+            <div class="field">
+              <label for="new-user-role" data-i18n="user_role">Rôle</label>
+              <select id="new-user-role">
+                <option value="brand_manager" data-i18n="role_brand_manager">Manager Marque</option>
+                <option value="crm_operator" data-i18n="role_crm_operator">Opérateur CRM</option>
+                <option value="group_admin" data-i18n="role_group_admin">Admin Groupe</option>
+              </select>
+            </div>
+
+            <div class="field" id="new-user-tenant-wrap">
+              <label for="new-user-tenant" data-i18n="user_tenant">Plateforme assignée</label>
+              <select id="new-user-tenant"></select>
+            </div>
+
+            <div id="create-user-error" class="form-error hidden"></div>
+
+            <button type="submit" class="btn-primary full" id="create-user-submit-btn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span data-i18n="user_create_btn">Créer le compte</span>
+            </button>
+          </form>
+        </div>
+
+        <!-- Carte droite : Liste des comptes -->
+        <div class="s-card users-list-card">
+          <div class="card-head-row">
+            <h2 data-i18n="users_list_card">Comptes utilisateurs</h2>
+          </div>
+          <div class="users-table-wrap">
+            <table class="users-table">
+              <thead>
+                <tr>
+                  <th data-i18n="col_user">Utilisateur</th>
+                  <th data-i18n="col_role">Rôle</th>
+                  <th data-i18n="col_platform">Plateforme</th>
+                  <th data-i18n="col_status">Statut</th>
+                  <th class="ta-right" data-i18n="col_actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="users-table-body"></tbody>
+            </table>
           </div>
         </div>
       </div>

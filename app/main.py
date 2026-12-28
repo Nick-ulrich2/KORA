@@ -42,6 +42,7 @@ from app.routers.emails import build_emails_router
 from app.routers.market import build_market_router
 from app.routers.settings import build_settings_router
 from app.routers.tenants import build_tenants_router
+from app.routers.users import build_users_router
 from app.services.auth_service import AuthError, seed_default_users
 from app.services.collector_service import CollectorError
 from app.services.email_service import run_due_email_schedules
@@ -217,6 +218,7 @@ def create_app(
         build_agent_router,      # Orchestrateur Agent Autonome V3 (/agent/*)
         build_chat_router,       # Chat web libre Kora V3 + Data Analyst SQL (/chat/*)
         build_settings_router,   # Réglages plateforme 2×2 (/settings*)
+        build_users_router,      # Gestion des comptes utilisateurs (admin uniquement)
     )
     for build_router in router_builders:
         fastapi_instance.include_router(build_router(app_runtime))

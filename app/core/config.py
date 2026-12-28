@@ -61,6 +61,9 @@ class Settings(BaseModel):
     # Clé API TheSportsDB pour récupérer les blasons PNG transparents des équipes (123 = clé publique gratuite V1).
     thesportsdb_api_key: str = os.getenv("THESPORTSDB_API_KEY", "123").strip()
 
+    # Clé API-Football (api-sports.io) pour scores en direct, minute exacte, temps restant et compos.
+    apifootball_api_key: str = os.getenv("APIFOOTBALL_API_KEY", "").strip()
+
     # Paramètres Google Gemini pour l'IA Stratège (/campaigns).
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
     gemini_dev_model: str = os.getenv("GEMINI_DEV_MODEL", "gemini-3.5-flash-lite").strip()

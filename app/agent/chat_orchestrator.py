@@ -1,43 +1,97 @@
-"""Orchestrateur conversationnel du chat web Kora V3 (bilingue FR / EN).
+"""Orchestrateur conversationnel rapide, intelligent et structuré (Kora V3, FR / EN).
 
-Rôle simple :
-- Reçoit le message libre du marketeur.
-- Comprend s'il veut :
-  1. Une analyse chiffrée (`analytics`) → appelle `answer_open_question` (SQL lecture seule).
-  2. Une campagne complète (`campaign`) → appelle `run_autonomous_agent_cycle` avec `dry_run=True`
-     (aucun e-mail envoyé automatiquement depuis le chat : l'utilisateur choisit sur place).
-  3. Les deux en même temps (`hybrid`) : ex. « Sur quoi nos joueurs ont misé ? Et prépare une
-     campagne live sur Arsenal vs Liverpool ».
-  4. Une question générale d'aide (`general`).
-- Enregistre la discussion et les messages dans `chat_threads` / `chat_messages` (isolés par plateforme).
+Principes :
+1. Mémoire longue (20 derniers messages) pour des résumés fidèles et des suivis cohérents.
+2. Connaissance exacte des **38 variables du CSV** (dont **26 dans la vue SQL `players`**) :
+   les questions sur le schéma / features / résumé / langue sont traitées en `general`
+   (ZÉRO requête SQL parasite !).
+3. Auto-détection de la langue du message (FR/EN) + réponses structurées en Markdown
+   (1 phrase directe puis puces propres par thème).
+4. API-Football temps réel + cache Odds protégé (15 min).
+5. Campagnes lancées depuis le chat : rapides (< 15s : `use_prod_fallback=False`,
+   7 garde-fous déterministes QA actifs, `dry_run=True` garanti sans e-mail auto).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
-from app.agent.analyst import answer_open_question
+from app.agent.analyst import SCHEMA_GUIDE_FOR_LLM, answer_open_question
 from app.agent.contracts import AgentRunRequest
 from app.agent.supervisor import run_autonomous_agent_cycle
 from app.ai.client import generate_structured_output
+from app.collector.adapters.api_football_adapter import get_live_football_context
 from app.core.config import Settings, get_settings
 from app.db.database import get_connection
-from app.services.collector_service import CollectorError
+from app.services.collector_service import CollectorError, run_tenant_scrape
 
 logger = logging.getLogger(__name__)
 
+# Vérité terrain vérifiée sur primebet_players_clean.csv (38 colonnes) et la vue SQL `players` (26 colonnes).
+DATASET_SCHEMA_FACTS = """
+Faits EXACTS sur le dataset joueurs :
+- Total CSV complet : **38 variables** (dont 26 exposées dans la vue SQL `players` et 12 variables marketing/session en plus dans le CSV brut).
+- **26 colonnes dans la vue SQL `players`**, organisées par thème :
+  - Identité & Profil (6) : `player_ref` (`user_id`), `age`, `gender`, `region`, `primary_device`, `subscription_tenure_months`
+  - Habitudes de paris & jeux (7) : `favourite_sport`, `preferred_bet_type`, `betting_profile` (`Casual`, `High-Roller`, `Regular`), `game_genre_preference`, `avg_betting_odds`, `betting_win_rate`, `casino_share_ratio`
+  - Finance & Paiements (6) : `bets_placed_total`, `avg_bet_usd` (`avg_bet_amount_eur`), `total_stake_usd` (`total_stake_eur`), `total_gain_usd` (`total_gain_eur`), `total_ggr`, `payment_method`, `payment_failures`
+  - Activité & Rétention (5) : `days_since_last_activity`, `gaming_sessions_per_week`, `loyalty_points`, `satisfaction_score`, `churn`
+  - Jeu Responsable (1) : `responsible_gambling_flag` (0 = éligible, 1 = protégé RG exclu des promos)
+- **12 variables supplémentaires dans le CSV brut** (non exposées dans la vue SQL `players`) :
+  - Sessions (3) : `avg_gaming_session_mins`, `time_on_site_mins`, `peak_viewing_hour`
+  - Marketing & Acquisition (8) : `acquisition_channel`, `acquisition_campaign_type`, `ad_spend_eur`, `ctr`, `conversion_rate`, `roas`, `promo_discount_pct`, `promo_discount_applied`
+  - Support (1) : `support_tickets_raised`
+"""
 
-class ChatIntentPlan(BaseModel):
-    """Intention détectée dans le message du marketeur."""
+_DATASET_META_RE = re.compile(
+    r"\b(variable|variables|feature|features|colonne|colonnes|champ|champs|schema|schéma|structure du dataset)\b",
+    flags=re.IGNORECASE,
+)
+_CONVERSATION_META_RE = re.compile(
+    r"\b(résumé|resume|résume|summary|recap|récap|récapitule|de quoi on a parlé|cette conversation|nos échanges|reply in english|réponds en français|answer in french|in english please)\b",
+    flags=re.IGNORECASE,
+)
+_EN_MARKERS = re.compile(
+    r"\b(how are you|hello|hi|hey|what|which|how many|who|when|where|can you|please|thanks|thank you|"
+    r"players|active|inactive|sports|games|matches|odds|launch|prepare|campaign|poster|settings|email|help|doing|summary|english)\b",
+    flags=re.IGNORECASE,
+)
+_FR_MARKERS = re.compile(
+    r"\b(bonjour|salut|bonsoir|comment|combien|quel|quels|quelle|quelles|qui|quand|où|merci|"
+    r"joueurs|actifs|inactifs|mises|misé|sports|jeux|matchs|cotes|lancer|préparer|prepare|campagne|affiche|réglages|reglages|aide|vas|résumé|resume|variables)\b",
+    flags=re.IGNORECASE,
+)
+_SPORTS_CONTEXT_RE = re.compile(
+    r"\b(live|en direct|en cours|temps de jeu|temps restant|minute|score|prochain|next|"
+    r"év[èe]nement|event|match|cote|odd|compo|composition|titulaire|lineup|terrain|joueurs sur le terrain|"
+    r"football|foot|nba|basket|cricket|big bash|premier league|champions league)\b",
+    flags=re.IGNORECASE,
+)
+
+
+class ChatTurnPlan(BaseModel):
+    """Routage rapide 1-passe + SQL ou réponse directe."""
 
     intent: Literal["analytics", "campaign", "hybrid", "general"] = "analytics"
+    direct_reply: str = Field(
+        default="",
+        max_length=1800,
+        description="Rempli uniquement quand intent='general' : réponse naturelle, ordonnée en Markdown.",
+    )
+    sql_query: str = Field(
+        default="",
+        max_length=1500,
+        description="Rempli si intent='analytics' ou 'hybrid' : une seule requête SELECT valide sur les 5 vues virtuelles.",
+    )
+    needs_live_sports: bool = False
     wants_live_match: bool = False
     match_query: str = Field(default="", max_length=120)
     target_persona: str = Field(default="ALL", max_length=120)
@@ -48,12 +102,142 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _detect_intent_heuristic(message: str) -> ChatIntentPlan:
-    """Détection d'intention fiable sans appel réseau (secours hors-ligne)."""
-    low = (message or "").lower()
-    campaign_words = (
-        "campagne", "campaign", "affiche", "poster", "flyer", "pack",
-        "sms", "prépare", "prepare", "lance", "launch", "crée", "creer", "create", "génère", "generate",
+def _detect_message_language(message: str, fallback_lang: Literal["fr", "en"]) -> Literal["fr", "en"]:
+    text = (message or "").strip()
+    if re.search(r"\b(in english|reply in english)\b", text, flags=re.IGNORECASE):
+        return "en"
+    if re.search(r"\b(en français|en francais|in french)\b", text, flags=re.IGNORECASE):
+        return "fr"
+    en_hits = len(_EN_MARKERS.findall(text))
+    fr_hits = len(_FR_MARKERS.findall(text))
+    if en_hits > fr_hits:
+        return "en"
+    if fr_hits > en_hits:
+        return "fr"
+    return fallback_lang
+
+
+def _format_dataset_schema_reply(lang: Literal["fr", "en"]) -> str:
+    if lang == "en":
+        return (
+            "The full player CSV dataset contains **38 variables** in total (**26** exposed directly in the SQL `players` view and **12** extra marketing/session columns in the raw CSV).\n\n"
+            "- **Identity & Profile (6)**: `player_ref` (`user_id`), `age`, `gender`, `region`, `primary_device`, `subscription_tenure_months`\n"
+            "- **Betting & Games (7)**: `favourite_sport`, `preferred_bet_type`, `betting_profile` (`Casual`, `High-Roller`, `Regular`), `game_genre_preference`, `avg_betting_odds`, `betting_win_rate`, `casino_share_ratio`\n"
+            "- **Finance & Payments (7)**: `bets_placed_total`, `avg_bet_usd`, `total_stake_usd`, `total_gain_usd`, `total_ggr`, `payment_method`, `payment_failures`\n"
+            "- **Activity & Retention (5)**: `days_since_last_activity`, `gaming_sessions_per_week`, `loyalty_points`, `satisfaction_score`, `churn`\n"
+            "- **Responsible Gambling (1)**: `responsible_gambling_flag` (`0` = eligible, `1` = protected/excluded)\n"
+            "- **12 extra columns in the raw CSV**: `avg_gaming_session_mins`, `time_on_site_mins`, `peak_viewing_hour`, `acquisition_channel`, `acquisition_campaign_type`, `ad_spend_eur`, `ctr`, `conversion_rate`, `roas`, `promo_discount_pct`, `promo_discount_applied`, `support_tickets_raised`"
+        )
+    return (
+        "Le dataset joueurs complet compte **38 variables** au total (**26** exposées directement dans la vue SQL `players` et **12** variables marketing/session en plus dans le CSV brut).\n\n"
+        "- **Identité & Profil (6)** : `player_ref` (`user_id`), `age`, `gender`, `region`, `primary_device`, `subscription_tenure_months`\n"
+        "- **Habitudes de paris & jeux (7)** : `favourite_sport`, `preferred_bet_type`, `betting_profile` (`Casual`, `High-Roller`, `Regular`), `game_genre_preference`, `avg_betting_odds`, `betting_win_rate`, `casino_share_ratio`\n"
+        "- **Finance & Paiements (7)** : `bets_placed_total`, `avg_bet_usd`, `total_stake_usd`, `total_gain_usd`, `total_ggr`, `payment_method`, `payment_failures`\n"
+        "- **Activité & Rétention (5)** : `days_since_last_activity`, `gaming_sessions_per_week`, `loyalty_points`, `satisfaction_score`, `churn`\n"
+        "- **Jeu Responsable (1)** : `responsible_gambling_flag` (`0` = éligible, `1` = protégé RG exclu des promos)\n"
+        "- **12 variables supplémentaires dans le CSV brut** : `avg_gaming_session_mins`, `time_on_site_mins`, `peak_viewing_hour`, `acquisition_channel`, `acquisition_campaign_type`, `ad_spend_eur`, `ctr`, `conversion_rate`, `roas`, `promo_discount_pct`, `promo_discount_applied`, `support_tickets_raised`"
+    )
+
+
+def _format_offline_summary(history_text: str, lang: Literal["fr", "en"]) -> str:
+    if not history_text.strip():
+        return (
+            "There are no earlier messages in this conversation yet."
+            if lang == "en"
+            else "Il n'y a pas encore d'autres messages dans cette discussion à résumer."
+        )
+    user_lines = [
+        line.replace("User:", "").strip()
+        for line in history_text.splitlines()
+        if line.startswith("User:")
+    ]
+    if not user_lines:
+        return (
+            "Conversation started, no user questions to summarize yet."
+            if lang == "en"
+            else "La discussion vient de commencer."
+        )
+    bullets = "\n".join(f"- {q}" for q in user_lines[-8:])
+    header = "Here is a summary of your requests in this conversation:" if lang == "en" else "Voici le résumé ordonné de tes demandes dans cette discussion :"
+    return f"{header}\n\n{bullets}"
+
+
+def _general_reply_offline(
+    message: str,
+    tenant_name: str,
+    lang: Literal["fr", "en"],
+    history_text: str = "",
+) -> str:
+    low = (message or "").strip().lower()
+    is_en = lang == "en"
+
+    if low in {"clear", "/clear", "reset", "effacer", "vider"}:
+        return (
+            "To start a fresh conversation, click **+ New conversation** in the left sidebar."
+            if is_en
+            else "Pour repartir d'une page vide, clique sur **+ Nouvelle discussion** dans la barre de gauche."
+        )
+    if _DATASET_META_RE.search(message or ""):
+        return _format_dataset_schema_reply(lang)
+    if _CONVERSATION_META_RE.search(message or ""):
+        return _format_offline_summary(history_text, lang)
+    if any(w in low for w in ("how are you", "how's it going", "doing", "comment tu vas", "ça va", "ca va", "comment vas")):
+        return (
+            f"Doing great, thanks! Ready to help you analyze **{tenant_name}** or prepare a campaign pack. What would you like to check?"
+            if is_en
+            else f"Je vais très bien, merci ! Je suis prêt à analyser **{tenant_name}** ou préparer un pack campagne. Par quoi veux-tu commencer ?"
+        )
+    if any(w in low for w in ("automatique", "automatic", "auto", "planifier", "schedule", "comment faire pour lancer")):
+        return (
+            "To schedule an automatic campaign:\n\n- Open **Settings** in the left menu\n- Go to **Schedule & Emails**\n- Enable **Autonomous agent**, add recipient emails, choose day/time and click **Save**\n- Click **Test campaign now** anytime to try it immediately"
+            if is_en
+            else "Pour programmer une campagne automatique :\n\n- Ouvre **Réglages** dans le menu de gauche\n- Va dans **Planification & E-mails**\n- Active **Agent autonome**, ajoute les adresses e-mail, choisis jour/heure puis clique sur **Enregistrer**\n- Clique sur **Tester la campagne maintenant** pour un essai immédiat"
+        )
+    if any(w in low for w in ("merci", "thank", "thanks")):
+        return "You're welcome!" if is_en else "Avec plaisir !"
+    return (
+        f"Hi! I'm ready for **{tenant_name}**. Ask about active players, VIPs, top sports, live matches, dataset variables, or say **Launch a campaign**."
+        if is_en
+        else f"Salut ! Je suis prêt pour **{tenant_name}**. Pose une question sur tes joueurs actifs, tes VIP, les sports les plus misés, les matchs en direct, les variables du dataset, ou demande un pack campagne."
+    )
+
+
+def _detect_intent_heuristic(
+    message: str,
+    tenant_name: str,
+    lang: Literal["fr", "en"],
+    history_text: str = "",
+) -> ChatTurnPlan:
+    low = (message or "").strip().lower()
+    if low in {"clear", "/clear", "reset", "effacer", "vider"}:
+        return ChatTurnPlan(intent="general", direct_reply=_general_reply_offline(message, tenant_name, lang, history_text))
+
+    # Questions sur les variables/features du dataset -> JAMAIS de SQL joueur parasite.
+    if _DATASET_META_RE.search(message or ""):
+        return ChatTurnPlan(intent="general", direct_reply=_format_dataset_schema_reply(lang))
+
+    # Questions méta sur la conversation (résumé, changement de langue) -> JAMAIS de SQL.
+    if _CONVERSATION_META_RE.search(message or ""):
+        return ChatTurnPlan(intent="general", direct_reply=_format_offline_summary(history_text, lang))
+
+    # Suivi court "à combien sont-ils ?" juste après avoir parlé de variables/features.
+    if re.search(r"\b(combien sont|a combien|à combien|how many are they|how many columns)\b", low):
+        last_user_ctx = history_text.lower()
+        if _DATASET_META_RE.search(last_user_ctx):
+            return ChatTurnPlan(intent="general", direct_reply=_format_dataset_schema_reply(lang))
+
+    if any(
+        phrase in low
+        for phrase in (
+            "comment faire", "comment lancer", "comment utiliser", "comment programmer",
+            "how to", "how do i", "how can i", "explain", "explique",
+        )
+    ):
+        return ChatTurnPlan(intent="general", direct_reply=_general_reply_offline(message, tenant_name, lang, history_text))
+
+    smalltalk_phrases = (
+        "bonjour", "salut", "bonsoir", "hello", "hi", "hey", "how are you",
+        "comment tu vas", "ca va", "ça va", "merci", "thanks", "thank you",
     )
     analytics_words = (
         "combien", "how many", "quel", "quels", "quelle", "which", "what",
@@ -61,51 +245,144 @@ def _detect_intent_heuristic(message: str) -> ChatIntentPlan:
         "sport", "jeu", "game", "aviator", "casino", "vip", "risque", "risk", "rg",
         "match", "score", "cote", "odd", "bilan", "stats", "top", "région", "region",
         "semaine", "mois", "week", "month", "aujourd", "today", "churn", "moyenne", "total",
+        "identifiant", "client", "dépense", "depense", "temps de jeu", "temps restant", "prochain",
+    )
+    campaign_words = (
+        "campagne", "campaign", "affiche", "poster", "flyer", "pack",
+        "prépare", "prepare", "lance", "launch", "crée", "creer", "create", "génère", "generate", "essaie", "essayer",
     )
     has_campaign = any(w in low for w in campaign_words)
-    has_analytics = any(w in low for w in analytics_words) or "?" in low
-    wants_live = any(w in low for w in ("live", "direct", "en cours"))
+    has_analytics = any(w in low for w in analytics_words)
+    wants_live = bool(_SPORTS_CONTEXT_RE.search(low))
 
     if has_campaign and has_analytics:
-        return ChatIntentPlan(intent="hybrid", wants_live_match=wants_live)
+        return ChatTurnPlan(intent="hybrid", wants_live_match=wants_live, needs_live_sports=wants_live)
     if has_campaign:
-        return ChatIntentPlan(intent="campaign", wants_live_match=wants_live)
+        return ChatTurnPlan(intent="campaign", wants_live_match=wants_live, needs_live_sports=wants_live)
     if has_analytics:
-        return ChatIntentPlan(intent="analytics", wants_live_match=wants_live)
-    return ChatIntentPlan(intent="analytics", wants_live_match=wants_live)
+        return ChatTurnPlan(intent="analytics", wants_live_match=wants_live, needs_live_sports=wants_live)
+    if any(p in low for p in smalltalk_phrases) or len(low) <= 12:
+        return ChatTurnPlan(intent="general", direct_reply=_general_reply_offline(message, tenant_name, lang, history_text))
+    return ChatTurnPlan(intent="analytics", wants_live_match=wants_live, needs_live_sports=wants_live)
 
 
-def _detect_intent(
+def _load_recent_history(db_target: str | Path, thread_id: str, limit: int = 20) -> str:
+    with get_connection(db_target) as conn:
+        rows = conn.execute(
+            """
+            SELECT role, content
+            FROM chat_messages
+            WHERE thread_id = ?
+            ORDER BY created_at_utc DESC
+            LIMIT ?
+            """,
+            (thread_id, limit),
+        ).fetchall()
+    ordered = list(reversed(rows))
+    lines = []
+    for r in ordered[:-1]:
+        role_label = "User" if r["role"] == "user" else "Kora"
+        lines.append(f"{role_label}: {str(r['content'])[:450]}")
+    return "\n".join(lines)
+
+
+def _maybe_refresh_odds_cache(
+    db_target: str | Path,
+    tenant_slug: str,
+    scraper_override=None,
+    max_age_minutes: int = 15,
+) -> None:
+    try:
+        with get_connection(db_target) as conn:
+            row = conn.execute(
+                """
+                SELECT MAX(m.updated_at_utc) AS last_upd
+                FROM matches m
+                JOIN tenants t ON t.id = m.tenant_id
+                WHERE t.slug = ?
+                """,
+                (tenant_slug,),
+            ).fetchone()
+        last_upd = row["last_upd"] if row else None
+        if last_upd:
+            dt = datetime.fromisoformat(str(last_upd).replace("Z", "+00:00"))
+            if datetime.now(timezone.utc) - dt < timedelta(minutes=max_age_minutes):
+                return
+        run_tenant_scrape(db_target, tenant_slug, scraper=scraper_override, mode="fast")
+    except Exception as exc:
+        logger.warning("Rafraîchissement Odds API ignoré (%s) — cache conservé.", exc)
+
+
+def _plan_turn(
     message: str,
+    tenant_name: str,
+    lang: Literal["fr", "en"],
+    history_text: str,
+    now_utc_str: str,
     settings: Settings,
     llm_fn: Callable[..., Any] | None = None,
-) -> ChatIntentPlan:
+) -> ChatTurnPlan:
+    low = (message or "").strip().lower()
+    if low in {"clear", "/clear", "reset", "effacer", "vider"}:
+        return ChatTurnPlan(intent="general", direct_reply=_general_reply_offline(message, tenant_name, lang, history_text))
+
+    # Garde-fou déterministe ultra-rapide : les questions schéma/variables ne passent JAMAIS par SQL.
+    if _DATASET_META_RE.search(message or ""):
+        return ChatTurnPlan(intent="general", direct_reply=_format_dataset_schema_reply(lang))
+
     effective_llm = llm_fn or generate_structured_output
     if llm_fn is None and not settings.gemini_api_key:
-        return _detect_intent_heuristic(message)
+        return _detect_intent_heuristic(message, tenant_name, lang, history_text)
+
+    lang_name = "anglais" if lang == "en" else "français"
     try:
         plan, _used = effective_llm(
-            user_prompt=f"Message utilisateur : {message}",
-            system_prompt=(
-                "Classe l'intention d'un marketeur de paris sportifs :\n"
-                "- `analytics` : question sur les joueurs, mises, sports, actifs, inactifs, VIP, matchs ou stats.\n"
-                "- `campaign` : demande de créer/préparer/lancer une campagne, affiche, SMS ou pack.\n"
-                "- `hybrid` : demande une analyse chiffrée ET une campagne dans le même message.\n"
-                "- `general` : simple salutation ou question générale sur l'outil."
+            user_prompt=(
+                f"Date/heure actuelle : {now_utc_str}\n"
+                f"Plateforme active : {tenant_name}\n"
+                f"Langue de réponse obligatoire : {lang_name}\n"
+                f"Historique complet récent :\n{history_text or '(nouvelle discussion)'}\n\n"
+                f"Nouveau message : {message}"
             ),
-            response_schema=ChatIntentPlan,
-            temperature=0.0,
-            use_prod_fallback=True,
+            system_prompt=(
+                "Tu es Kora, assistant marketing IA & data analyst senior pour plateformes de paris sportifs.\n"
+                "RÈGLE D'OR D'ORDRE & CLARTÉ : commence toujours par 1 phrase directe, puis organise en puces Markdown (`- **Titre** : valeur`).\n\n"
+                "Classe l'intention EN TENANT COMPTE de l'historique :\n"
+                "- `general` (AUCUNE requête SQL !) pour :\n"
+                "  1) Salutations, remerciements, aide sur Kora.\n"
+                "  2) Questions méta sur la **conversation** (ex: « fais le résumé de cette conversation », « répète en anglais »).\n"
+                "  3) Questions sur les **variables / features / colonnes du dataset** ou leur nombre (ex: « à combien sont-ils ? » juste après une liste de features).\n"
+                "  → Remplis `direct_reply` de façon précise, fidèle et structurée en " + lang_name + ".\n"
+                "- `analytics` (SQL) UNIQUEMENT quand il faut interroger de vraies lignes ou calculs en base (joueurs, VIP, matchs, cotes, stats).\n"
+                "  → Remplis `sql_query` avec UNE requête SELECT valide (pour 'prochain' match, filtre `kickoff_at_utc >= '"
+                + now_utc_str.replace(" UTC", "")
+                + "'`).\n"
+                "- `campaign` : demande EXPLICITE de créer/préparer/lancer maintenant un pack campagne.\n"
+                "- `hybrid` : analyse chiffrée + création de campagne dans le même message (remplis `sql_query`).\n"
+                "Mets `needs_live_sports=true` dès que la question (ou son suivi) porte sur un match live, le temps restant, un score ou les joueurs sur le terrain / compos.\n"
+                + DATASET_SCHEMA_FACTS
+                + "\n"
+                + SCHEMA_GUIDE_FOR_LLM
+            ),
+            response_schema=ChatTurnPlan,
+            temperature=0.1,
+            use_prod_fallback=False,
             settings=settings,
+            max_models=2,
         )
+        # Double garde-fou : si c'est clairement un résumé de conversation, ne jamais lancer de SQL.
+        if _CONVERSATION_META_RE.search(message or "") and plan.intent != "general" and plan.direct_reply:
+            plan.intent = "general"
+            plan.sql_query = ""
+        elif _CONVERSATION_META_RE.search(message or "") and plan.intent != "general":
+            return ChatTurnPlan(intent="general", direct_reply=_format_offline_summary(history_text, lang))
         return plan
     except Exception as exc:
-        logger.warning("Détection d'intention fallback (%s)", exc)
-        return _detect_intent_heuristic(message)
+        logger.warning("Routage chat fallback (%s)", exc)
+        return _detect_intent_heuristic(message, tenant_name, lang, history_text)
 
 
 def _build_deliverables_payload(db_target: str | Path, tenant_slug: str, campaign_id: str | None) -> dict[str, Any] | None:
-    """Construit l'objet livrables (URLs d'aperçu/téléchargement + SMS) à partir de la table campaigns."""
     if not campaign_id:
         return None
     with get_connection(db_target) as conn:
@@ -140,7 +417,6 @@ def _build_deliverables_payload(db_target: str | Path, tenant_slug: str, campaig
 
 
 def list_chat_threads(db_target: str | Path, tenant_slug: str, limit: int = 30) -> list[dict[str, Any]]:
-    """Liste les discussions récentes appartenant uniquement à la plateforme active."""
     clean_slug = tenant_slug.strip().lower()
     with get_connection(db_target) as conn:
         tenant = conn.execute(
@@ -163,7 +439,6 @@ def list_chat_threads(db_target: str | Path, tenant_slug: str, limit: int = 30) 
 
 
 def get_chat_thread_detail(db_target: str | Path, tenant_slug: str, thread_id: str) -> dict[str, Any]:
-    """Charge un thread complet avec ses messages et les derniers livrables campagne."""
     clean_slug = tenant_slug.strip().lower()
     with get_connection(db_target) as conn:
         thread = conn.execute(
@@ -211,7 +486,6 @@ def get_chat_thread_detail(db_target: str | Path, tenant_slug: str, thread_id: s
 
 
 def delete_chat_thread(db_target: str | Path, tenant_slug: str, thread_id: str) -> dict[str, str]:
-    """Supprime une discussion de la plateforme active."""
     clean_slug = tenant_slug.strip().lower()
     with get_connection(db_target) as conn:
         tenant = conn.execute(
@@ -246,14 +520,16 @@ def handle_chat_message(
     intent_llm_fn: Callable[..., Any] | None = None,
     analyst_llm_fn: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Traite un message du chat web, répond avec des chiffres réels et/ou prépare un pack (dry_run=True)."""
     clean_slug = tenant_slug.strip().lower()
     clean_msg = (message or "").strip()
     if not clean_msg:
         raise CollectorError("Le message ne peut pas être vide.", status_code=400)
 
     active_settings = settings or get_settings()
-    now_iso = _utc_now_iso()
+    reply_lang = _detect_message_language(clean_msg, language)
+    now_utc = datetime.now(timezone.utc)
+    now_utc_str = now_utc.strftime("%Y-%m-%d %H:%M UTC")
+    now_iso = now_utc.isoformat()
 
     with get_connection(db_target) as conn:
         tenant = conn.execute(
@@ -282,7 +558,7 @@ def handle_chat_message(
                 INSERT INTO chat_threads (id, tenant_id, user_id, title, language, created_at_utc, updated_at_utc)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (active_thread_id, tenant_id, user_id, short_title, language, now_iso, now_iso),
+                (active_thread_id, tenant_id, user_id, short_title, reply_lang, now_iso, now_iso),
             )
 
         user_msg_id = f"msg_{uuid.uuid4().hex[:12]}"
@@ -295,11 +571,26 @@ def handle_chat_message(
         )
         conn.commit()
 
-    plan = _detect_intent(clean_msg, active_settings, llm_fn=intent_llm_fn)
-    is_en = language == "en"
+    history_text = _load_recent_history(db_target, active_thread_id, limit=20)
+    plan = _plan_turn(clean_msg, tenant_name, reply_lang, history_text, now_utc_str, active_settings, llm_fn=intent_llm_fn)
+    is_en = reply_lang == "en"
+
+    wants_sports_live = plan.needs_live_sports or bool(_SPORTS_CONTEXT_RE.search(clean_msg))
+    sports_live_context: dict[str, Any] | None = None
+    if plan.intent in {"analytics", "hybrid"} and wants_sports_live:
+        if scraper_override is None and active_settings.odds_api_key:
+            _maybe_refresh_odds_cache(db_target, clean_slug, scraper_override=scraper_override)
+        if active_settings.apifootball_api_key:
+            sports_live_context = get_live_football_context(
+                api_key=active_settings.apifootball_api_key,
+                question=clean_msg,
+                history_text=history_text,
+                now_utc=now_utc,
+            )
 
     reply_parts: list[str] = []
     metrics: list[dict[str, Any]] = []
+    rows_out: list[dict[str, Any]] = []
     steps: list[dict[str, Any]] = []
     sql_executed: str | None = None
     campaign_id: str | None = None
@@ -307,9 +598,8 @@ def handle_chat_message(
 
     if plan.intent == "general":
         reply_parts.append(
-            f"Hello! I am Kora for {tenant_name}. Ask me anything about your players, active bets, sports, or live matches — or ask me to prepare a campaign pack (poster, SMS, PDF & Excel)."
-            if is_en
-            else f"Bonjour ! Je suis Kora pour {tenant_name}. Pose-moi n'importe quelle question sur tes joueurs, leurs mises, les sports ou les matchs en direct — ou demande-moi de préparer un pack campagne (affiche, SMS, PDF et Excel)."
+            (plan.direct_reply or "").strip()
+            or _general_reply_offline(clean_msg, tenant_name, reply_lang, history_text)
         )
 
     if plan.intent in {"analytics", "hybrid"}:
@@ -317,37 +607,48 @@ def handle_chat_message(
             db_target=db_target,
             tenant_slug=clean_slug,
             question=clean_msg,
-            language=language,
+            language=reply_lang,
             settings=active_settings,
             dataset_path_override=dataset_path_override,
             llm_fn=analyst_llm_fn,
+            history_text=history_text,
+            pregenerated_sql=plan.sql_query or None,
+            sports_live_context=sports_live_context,
         )
         reply_parts.append(str(analysis.get("answer_text") or ""))
         metrics = list(analysis.get("kpi_cards") or [])[:3]
+        rows_out = list(analysis.get("rows") or [])[:10]
         sql_executed = analysis.get("sql_executed")
         steps.append(
             {
-                "label": (
-                    f"Player SQL analysis ({tenant_name})"
-                    if is_en
-                    else f"Analyse joueurs {tenant_name}"
-                ),
+                "label": f"Player SQL analysis ({tenant_name})" if is_en else f"Analyse joueurs {tenant_name}",
                 "meta": "Read-only SQL" if is_en else "SQL isolé",
                 "done": True,
             }
         )
+        if sports_live_context:
+            steps.append(
+                {
+                    "label": "Live football data fetched" if is_en else "Données foot en direct récupérées",
+                    "meta": "API-Football",
+                    "done": True,
+                }
+            )
 
     if plan.intent in {"campaign", "hybrid"}:
+        # Mode interactif rapide (< 15s) : cache Odds récent + 7 contrôles QA déterministes actifs.
+        if scraper_override is None and active_settings.odds_api_key:
+            _maybe_refresh_odds_cache(db_target, clean_slug, scraper_override=scraper_override)
         agent_req = AgentRunRequest(
             trigger_source="api",
-            language=language,
+            language=reply_lang,
             risk_scope=plan.risk_scope,
             target_persona=plan.target_persona or "ALL",
-            dry_run=True,  # GARDE-FOU CHAT : aucun e-mail ne part sans clic utilisateur.
+            dry_run=True,
             idempotency_key=f"chat_{uuid.uuid4().hex[:14]}",
-            max_qa_retries=1,
-            refresh_sports=plan.wants_live_match,
-            use_vision_qa=(strategy_generator_override is None),
+            max_qa_retries=0,
+            refresh_sports=False,
+            use_vision_qa=False,
         )
         run_result = run_autonomous_agent_cycle(
             db_target=db_target,
@@ -374,21 +675,16 @@ def handle_chat_message(
         qa_label = f"QA {qa_score}/100" if qa_score is not None else "OK"
         steps.append(
             {
-                "label": (
-                    f"4-piece pack ready · {qa_label}"
-                    if is_en
-                    else f"Pack 4 pièces prêt · {qa_label}"
-                ),
+                "label": f"4-piece pack ready · {qa_label}" if is_en else f"Pack 4 pièces prêt · {qa_label}",
                 "meta": "Poster · SMS · PDF · Excel" if is_en else "Affiche · SMS · PDF · Excel",
                 "done": bool(campaign_id),
             }
         )
-
         if campaign_id:
             reply_parts.append(
-                "Nothing has been sent automatically. Preview the pack on the right, download it locally, or click 'Receive by email'."
+                "Nothing has been sent automatically. Preview the pack on the right, download it locally, or click **Receive by email**."
                 if is_en
-                else "Rien n'est envoyé automatiquement. Vous pouvez voir le pack à droite, le télécharger sur place ou cliquer sur « Recevoir par e-mail »."
+                else "Rien n'est envoyé automatiquement. Vous pouvez voir le pack à droite, le télécharger sur place ou cliquer sur **Recevoir par e-mail**."
             )
         else:
             reply_parts.append(
@@ -435,11 +731,13 @@ def handle_chat_message(
     return {
         "thread_id": active_thread_id,
         "intent": plan.intent,
+        "language": reply_lang,
         "message": {
             "id": assistant_msg_id,
             "role": "assistant",
             "content": final_content,
             "metrics": metrics,
+            "rows": rows_out,
             "steps": steps,
             "campaign_id": campaign_id,
             "sql_executed": sql_executed,
