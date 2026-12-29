@@ -12,6 +12,7 @@ CONTEXTE DANS LE PROJET :
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -603,13 +604,20 @@ Rédige le MarketingBriefV2 complet pour cette enseigne :
         "exported_targets_count": len(export_rows),
     }
 
+    poster_b64: str | None = None
+    if poster_path.exists():
+        try:
+            poster_b64 = base64.b64encode(poster_path.read_bytes()).decode("ascii")
+        except OSError:
+            poster_b64 = None
+
     with get_connection(db_target) as conn:
         conn.execute(
             """
             INSERT INTO campaigns (
                 id, tenant_id, title, target_segment, brief_json,
-                sms_text, sms_target_url, banner_image_path, pdf_path, model_used, created_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                sms_text, sms_target_url, banner_image_path, pdf_path, model_used, poster_b64, created_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 campaign_id,
@@ -622,6 +630,7 @@ Rédige le MarketingBriefV2 complet pour cette enseigne :
                 str(poster_path),
                 str(pdf_path),
                 model_used,
+                poster_b64,
                 created_at,
             ),
         )
@@ -696,35 +705,171 @@ def get_campaign_export_path(
     campaign_id: str,
     kind: Literal["pdf", "excel", "poster"],
 ) -> Path:
-    """Résout le chemin du fichier PDF, Excel ou Affiche PNG en vérifiant le cloisonnement par marque."""
+    """Résout le chemin PDF, Excel ou Affiche PNG et le restaure/régénère s'il manque sur disque."""
     clean_slug = tenant_slug.strip().lower()
     with get_connection(db_target) as conn:
-        tenant = conn.execute(
-            "SELECT id FROM tenants WHERE slug = ? AND is_active = 1",
+        tenant_row = conn.execute(
+            "SELECT * FROM tenants WHERE slug = ? AND is_active = 1",
             (clean_slug,),
         ).fetchone()
-        if tenant is None:
+        if tenant_row is None:
             raise CollectorError(f"Plateforme introuvable : {tenant_slug}", status_code=404)
+        tenant_dict = dict(tenant_row)
 
         row = conn.execute(
-            "SELECT pdf_path, banner_image_path, brief_json FROM campaigns WHERE id = ? AND tenant_id = ?",
-            (campaign_id, tenant["id"]),
+            """
+            SELECT id, title, target_segment, pdf_path, banner_image_path, brief_json, sms_text, sms_target_url, poster_b64
+            FROM campaigns
+            WHERE id = ? AND tenant_id = ?
+            """,
+            (campaign_id, tenant_dict["id"]),
         ).fetchone()
         if row is None:
             raise CollectorError(f"Campagne introuvable : {campaign_id}", status_code=404)
+        row_dict = dict(row)
 
+    blob = json.loads(row_dict.get("brief_json") or "{}")
+    fallback_dir = EXPORTS_DIR / clean_slug
     if kind == "pdf":
-        file_path = Path(str(row["pdf_path"] or ""))
+        raw_path = str(row_dict.get("pdf_path") or "")
+        file_path = Path(raw_path) if raw_path else fallback_dir / f"{campaign_id}.pdf"
     elif kind == "poster":
-        blob = json.loads(row["brief_json"] or "{}")
-        file_path = Path(str(row["banner_image_path"] or blob.get("poster_path") or ""))
+        raw_path = str(row_dict.get("banner_image_path") or blob.get("poster_path") or "")
+        file_path = Path(raw_path) if raw_path else fallback_dir / f"{campaign_id}_affiche.png"
     else:
-        blob = json.loads(row["brief_json"] or "{}")
-        file_path = Path(str(blob.get("excel_path") or ""))
+        raw_path = str(blob.get("excel_path") or "")
+        file_path = Path(raw_path) if raw_path else fallback_dir / f"{campaign_id}_cibles.xlsx"
 
-    if not file_path.exists():
-        raise CollectorError(f"Fichier {kind.upper()} introuvable sur disque.", status_code=404)
-    return file_path
+    if file_path.exists():
+        return file_path
+
+    # Reconstruire dans un chemin sûr si le disque éphémère (Render) a été vidé.
+    if not file_path.parent.exists():
+        try:
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            ext = ".pdf" if kind == "pdf" else (".png" if kind == "poster" else "_cibles.xlsx")
+            file_path = fallback_dir / f"{campaign_id}{ext}"
+
+    if kind == "poster":
+        stored_b64 = row_dict.get("poster_b64")
+        if stored_b64:
+            try:
+                file_path.write_bytes(base64.b64decode(stored_b64))
+                return file_path
+            except Exception:
+                logger.warning("Décodage poster_b64 échoué pour %s — régénération.", campaign_id)
+
+        # Ancienne campagne sans poster_b64 : régénération propre puis mise en cache en base.
+        try:
+            brief_data = blob.get("brief") or {}
+            if brief_data:
+                brief = MarketingBriefV2.model_validate(brief_data)
+            else:
+                sms_txt = str(row_dict.get("sms_text") or "")
+                title_txt = str(row_dict.get("title") or "Match phare")
+                brief = MarketingBriefV2(
+                    brief_title=title_txt,
+                    brand_name=str(tenant_dict.get("name") or "Plateforme"),
+                    target_segment=str(row_dict.get("target_segment") or "Tous les profils"),
+                    eligible_critical_players=int(blob.get("exported_targets_count") or 0),
+                    responsible_gambling_excluded_count=0,
+                    recommended_lever="Réactivation Match Phare & Rétention",
+                    campaign_objective=sms_txt or "Réactiver les joueurs à risque",
+                    mechanics=["Relance SMS ciblée hors Jeu Responsable"],
+                    local_payment_integration=json.loads(tenant_dict.get("payment_methods_json") or "[]") or ["Mobile Money"],
+                    operational_instructions=["Vérifier le SMS et diffuser la campagne"],
+                    compliance_guardrails=["Exclure les comptes Jeu Responsable (18+)"],
+                    featured_matches=[
+                        MatchRecommendation(
+                            match_label=title_txt,
+                            competition="Sport",
+                            kickoff_time_utc=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                            suggested_odds_angle="Match phare du moment",
+                            campaign_hook=sms_txt[:180] or "Ne manquez pas le grand rendez-vous",
+                        )
+                    ],
+                    sms_draft=SmsCampaignDraft(
+                        sms_text=sms_txt[:460] or "Découvrez le match du moment sur notre plateforme. 18+",
+                        target_url=str(row_dict.get("sms_target_url") or ""),
+                        featured_match=title_txt,
+                    ),
+                    kpis=CampaignKPIs(
+                        primary_metric="Taux de réactivation 14j",
+                        target_horizon_days=14,
+                        success_criteria=["Hausse des mises sur les 14 prochains jours"],
+                    ),
+                    poster_copy=PosterCreativeCopy(
+                        headline=title_txt[:80],
+                        subline=sms_txt[:150],
+                        cta_label="PARIER MAINTENANT",
+                    ),
+                )
+            kpi_meta = blob.get("kpi_meta") or {"language": "fr", "target_segment": brief.target_segment}
+            export_campaign_poster(
+                brief=brief,
+                output_path=file_path,
+                brand_meta=tenant_dict,
+                featured_match_raw=None,
+                featured_matches_raw=[],
+                kpi_meta=kpi_meta,
+                promo_note="",
+                enable_ai_backdrop=False,
+                settings=get_settings(),
+            )
+            if file_path.exists():
+                regen_b64 = base64.b64encode(file_path.read_bytes()).decode("ascii")
+                with get_connection(db_target) as conn:
+                    conn.execute(
+                        "UPDATE campaigns SET poster_b64 = ?, banner_image_path = ? WHERE id = ?",
+                        (regen_b64, str(file_path), campaign_id),
+                    )
+                    conn.commit()
+                return file_path
+        except Exception:
+            logger.exception("Régénération affiche impossible pour %s", campaign_id)
+
+    elif kind == "excel":
+        try:
+            kpi_meta = blob.get("kpi_meta") or {}
+            seg = str(row_dict.get("target_segment") or "Tous les profils")
+            persona_filter = None if seg.lower().startswith("tous") else seg
+            targets = fetch_all_churn_targets(
+                db_target,
+                clean_slug,
+                exclude_rg=True,
+                risk_level=kpi_meta.get("risk_scope") or "at_risk",
+                persona=persona_filter,
+            )
+            export_targets_to_excel(
+                targets=targets,
+                output_path=file_path,
+                brand_meta=tenant_dict,
+                summary_stats=kpi_meta,
+            )
+            if file_path.exists():
+                return file_path
+        except Exception:
+            logger.exception("Régénération Excel impossible pour %s", campaign_id)
+
+    elif kind == "pdf":
+        try:
+            brief_data = blob.get("brief") or {}
+            if brief_data:
+                brief = MarketingBriefV2.model_validate(brief_data)
+                export_brief_to_pdf(
+                    brief=brief,
+                    output_path=file_path,
+                    brand_meta=tenant_dict,
+                    kpi_meta=blob.get("kpi_meta") or {},
+                )
+                if file_path.exists():
+                    return file_path
+        except Exception:
+            logger.exception("Régénération PDF impossible pour %s", campaign_id)
+
+    raise CollectorError(f"Fichier {kind.upper()} introuvable sur disque.", status_code=404)
 
 
 def update_campaign_sms(

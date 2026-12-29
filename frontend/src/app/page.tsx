@@ -8,7 +8,7 @@ import { LoginView } from "@/components/LoginView";
 import { SettingsView } from "@/components/SettingsView";
 import { Sidebar } from "@/components/Sidebar";
 import { UsersView } from "@/components/UsersView";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, subscribeSlowRequest, type SlowRequestPhase } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type {
   BootstrapPayload,
@@ -16,6 +16,7 @@ import type {
   ChatMessage,
   ChatMessageResponse,
   ChatThread,
+  ChatThreadDetailResponse,
   Deliverables,
   Lang,
   PlanSummaryPayload,
@@ -25,10 +26,12 @@ import type {
   UserOut,
   ViewName,
 } from "@/lib/types";
+import { GlobalSlowProgressBar } from "@/lib/ux";
 
 interface ThreadCacheEntry {
   messages: ChatMessage[];
   deliverables: Deliverables | null;
+  campaigns: Deliverables[];
 }
 
 export default function HomePage() {
@@ -46,6 +49,8 @@ export default function HomePage() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [deliverables, setDeliverables] = useState<Deliverables | null>(null);
+  const [threadCampaigns, setThreadCampaigns] = useState<Deliverables[]>([]);
+  const [slowPhase, setSlowPhase] = useState<SlowRequestPhase>("idle");
   const [loadingThread, setLoadingThread] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isGeneratingCampaign, setIsGeneratingCampaign] = useState(false);
@@ -90,7 +95,10 @@ export default function HomePage() {
     setThreads([]);
     setMessages([]);
     setDeliverables(null);
+    setThreadCampaigns([]);
   }, []);
+
+  useEffect(() => subscribeSlowRequest(setSlowPhase), []);
 
   useEffect(() => {
     const savedLang = (localStorage.getItem("kora_lang") as Lang | null) || "fr";
@@ -163,6 +171,7 @@ export default function HomePage() {
       activeThreadIdRef.current = null;
       setMessages([]);
       setDeliverables(null);
+      setThreadCampaigns([]);
       setLoadingThread(false);
       setSettingsDirty(false);
 
@@ -213,6 +222,7 @@ export default function HomePage() {
     if (cached) {
       setMessages(cached.messages);
       setDeliverables(cached.deliverables);
+      setThreadCampaigns(cached.campaigns || []);
       setLoadingThread(false);
       if (cached.deliverables && window.innerWidth > 860) {
         setRightCollapsed(false);
@@ -222,19 +232,29 @@ export default function HomePage() {
 
     setMessages([]);
     setDeliverables(null);
+    setThreadCampaigns([]);
     setLoadingThread(true);
     try {
-      const detail = await apiFetch<{
-        messages: ChatMessage[];
-        latest_deliverables: Deliverables | null;
-      }>(`/api/v1/workspace/${slug}/chat/threads/${threadId}`, {}, handleUnauthorized);
+      const detail = await apiFetch<ChatThreadDetailResponse>(
+        `/api/v1/workspace/${slug}/chat/threads/${threadId}`,
+        {},
+        handleUnauthorized
+      );
+      const camps =
+        detail.thread_campaigns && detail.thread_campaigns.length > 0
+          ? detail.thread_campaigns
+          : detail.latest_deliverables
+          ? [detail.latest_deliverables]
+          : [];
       threadCacheRef.current.set(cacheKey, {
         messages: detail.messages || [],
         deliverables: detail.latest_deliverables || null,
+        campaigns: camps,
       });
       if (threadSwitchSeqRef.current !== seq || activeSlugRef.current !== slug) return;
       setMessages(detail.messages || []);
       setDeliverables(detail.latest_deliverables || null);
+      setThreadCampaigns(camps);
       if (detail.latest_deliverables && window.innerWidth > 860) {
         setRightCollapsed(false);
       }
@@ -264,6 +284,7 @@ export default function HomePage() {
       activeThreadIdRef.current = null;
       setMessages([]);
       setDeliverables(null);
+      setThreadCampaigns([]);
       setLoadingThread(false);
     }
 
@@ -329,13 +350,20 @@ export default function HomePage() {
       const baseEntry =
         threadCacheRef.current.get(targetCacheKey) ||
         (originThreadId ? threadCacheRef.current.get(`${originSlug}:${originThreadId}`) : undefined) ||
-        { messages: [], deliverables: null };
+        { messages: [], deliverables: null, campaigns: [] };
 
       const nextMessages = [...baseEntry.messages, optimisticUserMsg, resp.message];
       const nextDeliverables = resp.deliverables || baseEntry.deliverables;
+      const nextCampaigns = resp.deliverables
+        ? [
+            resp.deliverables,
+            ...(baseEntry.campaigns || []).filter((c) => c.campaign_id !== resp.deliverables!.campaign_id),
+          ]
+        : baseEntry.campaigns || [];
       threadCacheRef.current.set(targetCacheKey, {
         messages: nextMessages,
         deliverables: nextDeliverables,
+        campaigns: nextCampaigns,
       });
 
       if (resp.thread && activeSlugRef.current === originSlug) {
@@ -356,6 +384,7 @@ export default function HomePage() {
         setMessages((prev) => [...prev, resp.message]);
         if (resp.deliverables) {
           setDeliverables(resp.deliverables);
+          setThreadCampaigns(nextCampaigns);
           if (window.innerWidth <= 860) {
             setHasUnreadDeliverables(true);
           } else {
@@ -381,12 +410,9 @@ export default function HomePage() {
     }
   };
 
-  const handleLogout = async () => {
-    try {
-      await apiFetch("/api/v1/auth/logout", { method: "POST" });
-    } catch {
-      // Ignore
-    }
+  const handleLogout = () => {
+    // Déconnexion instantanée (0 ms) sans bloquer sur le serveur.
+    threadSwitchSeqRef.current += 1;
     threadCacheRef.current.clear();
     setUser(null);
     setActiveSlug("");
@@ -394,9 +420,16 @@ export default function HomePage() {
     setSettings(null);
     setCampaignsPayload(null);
     setThreads([]);
+    setActiveThreadId(null);
     setMessages([]);
     setDeliverables(null);
+    setThreadCampaigns([]);
     setSettingsDirty(false);
+    fetch("/api/v1/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+      keepalive: true,
+    }).catch(() => undefined);
   };
 
   const setLeft = (val: boolean) => {
@@ -508,6 +541,7 @@ export default function HomePage() {
               activeThreadIdRef.current = null;
               setMessages([]);
               setDeliverables(null);
+              setThreadCampaigns([]);
               setLoadingThread(false);
               setHasUnreadDeliverables(false);
               setMobileMenuOpen(false);
@@ -549,6 +583,7 @@ export default function HomePage() {
               settings={settings}
               messages={messages}
               deliverables={deliverables}
+              threadCampaigns={threadCampaigns}
               loadingThread={loadingThread}
               isSending={isSending}
               isGeneratingCampaign={isGeneratingCampaign}
@@ -562,7 +597,13 @@ export default function HomePage() {
               onToggleRight={() => setRight(!rightCollapsed)}
               onCloseRight={() => setRight(true)}
               onSendMessage={handleSendMessage}
-              onUpdateDeliverables={(del) => setDeliverables(del)}
+              onSelectDeliverable={(del) => setDeliverables(del)}
+              onUpdateDeliverables={(del) => {
+                setDeliverables(del);
+                setThreadCampaigns((prev) =>
+                  prev.map((c) => (c.campaign_id === del.campaign_id ? del : c))
+                );
+              }}
               onToast={showToast}
               onUnauthorized={handleUnauthorized}
             />
@@ -652,6 +693,13 @@ export default function HomePage() {
           </div>
         </div>
       )}
+
+      <GlobalSlowProgressBar
+        phase={slowPhase}
+        title={tr(lang, "global_slow_title")}
+        subtitle={tr(lang, "global_slow_sub")}
+        doneLabel={tr(lang, "global_slow_done")}
+      />
 
       <div className="toast-container">
         {toasts.map((toast) => (

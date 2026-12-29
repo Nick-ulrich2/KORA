@@ -26,7 +26,7 @@ import type {
   PlanSummaryPayload,
   QuickPreparePayload,
 } from "@/lib/types";
-import { CampaignProgressBar, PosterFlipLightbox, useElasticOverscroll } from "@/lib/ux";
+import { CampaignProgressBar, HeaderBrandLogo, PosterFlipLightbox, useElasticOverscroll } from "@/lib/ux";
 
 const QUICK_REASONS_FR = [
   "Le match choisi ne parle pas à nos joueurs locaux.",
@@ -371,6 +371,7 @@ export function CampaignsView({
               <PanelLeft size={18} />
             </button>
           )}
+          <HeaderBrandLogo showOnDesktop={leftCollapsed} />
           <div>
             <h1>{tr(lang, "campaigns_title")}</h1>
             <p>{tr(lang, "campaigns_subtitle")}</p>
@@ -549,9 +550,6 @@ export function CampaignsView({
               <h2>{tr(lang, "plan_none_title")}</h2>
               <p className="plan-sub">{tr(lang, "plan_none_desc")}</p>
             </div>
-            <button type="button" className="btn-primary sm" onClick={onOpenWizard}>
-              {tr(lang, "plan_open_wizard")}
-            </button>
           </div>
         )}
       </div>

@@ -246,3 +246,10 @@ export interface ChatMessageResponse {
   message: ChatMessage;
   deliverables: Deliverables | null;
 }
+
+export interface ChatThreadDetailResponse {
+  thread?: ChatThread;
+  messages: ChatMessage[];
+  latest_deliverables: Deliverables | null;
+  thread_campaigns?: Deliverables[];
+}

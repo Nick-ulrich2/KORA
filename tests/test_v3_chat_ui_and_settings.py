@@ -734,7 +734,10 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
             message="Prépare s'il te plaît une belle opération marketing de reprise",
             language="fr",
             settings=self.settings,
+            scraper_override=_StubSportsScraper(tenant_slug="plateforme-bet-1"),
             dataset_path_override=self.csv_path,
+            models_dir_override=self.models_dir,
+            exports_root=self.exports_dir,
             intent_llm_fn=fake_hallucinating_llm,
         )
         deliv = res["deliverables"]
@@ -1013,12 +1016,14 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         boot2 = bootstrap_default_dataset_if_empty(self.db_url, "plateforme-bet-1", models_dir=self.models_dir)
         self.assertEqual(boot2["status"], "already_ready")
 
-        # 4. Un import CSV via l'API ajoute une entrée manual_csv visible dans GET /settings
+        # 4. Un import CSV différent via l'API ajoute une entrée manual_csv visible dans GET /settings
         login = self._login("admin@kora.com", "admin123456789")
         headers = {"Authorization": f"Bearer {login['access_token']}"}
+        distinct_lines = self.csv_path.read_text(encoding="utf-8").splitlines()[:-1]
+        distinct_csv = ("\n".join(distinct_lines) + "\n").encode("utf-8")
         up_resp = self.client.post(
             "/api/v1/workspace/plateforme-bet-1/settings/upload-csv",
-            files={"file": ("nouveau_lot.csv", self.csv_path.read_bytes(), "text/csv")},
+            files={"file": ("nouveau_lot.csv", distinct_csv, "text/csv")},
             headers=headers,
         )
         self.assertEqual(up_resp.status_code, 200, up_resp.text)
@@ -1030,6 +1035,16 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertGreaterEqual(len(uploads), 2)
         self.assertEqual(uploads[0]["filename"], "nouveau_lot.csv")
         self.assertEqual(uploads[0]["source_kind"], "manual_csv")
+
+        # 5. Réimporter exactement le même CSV déduplique automatiquement (pas de doublon créé)
+        up_dup = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/settings/upload-csv",
+            files={"file": ("nouveau_lot.csv", distinct_csv, "text/csv")},
+            headers=headers,
+        )
+        self.assertEqual(up_dup.status_code, 200, up_dup.text)
+        uploads_after_dup = self.client.get("/api/v1/workspace/plateforme-bet-1/settings", headers=headers).json()["data_source"]["upload_history"]
+        self.assertEqual(len(uploads_after_dup), len(uploads))
 
     def test_v2_categories_instant_and_thread_user_isolation(self) -> None:
         from app.services.churn_service import train_tenant_churn
@@ -1110,6 +1125,102 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertEqual(r_cached.status_code, 200, r_cached.text)
         self.assertTrue(r_cached.json()["cached"])
         self.assertEqual(r_cached.json()["campaign_id"], fresh_id)
+
+    def test_postgres_round_rewrite_poster_restore_csv_dedup_and_thread_history(self) -> None:
+        from app.agent.analyst import _rewrite_postgres_round
+        from app.db.database import get_connection
+        from app.services.churn_service import (
+            list_dataset_uploads,
+            record_dataset_upload,
+            train_tenant_churn,
+        )
+        from app.services.strategy_service import get_campaign_export_path
+
+        # 1. Réécriture ROUND compatible PostgreSQL (parenthèses imbriquées + littéral entre apostrophes)
+        raw = "SELECT ROUND(AVG(COALESCE(churn_risk_pct, 0)), 1) AS r, 'ROUND(x, 2)' AS lit, ROUND(CAST(a AS NUMERIC), 2) AS ok FROM t"
+        rewritten = _rewrite_postgres_round(raw)
+        self.assertIn("ROUND(CAST(AVG(COALESCE(churn_risk_pct, 0)) AS NUMERIC), 1)", rewritten)
+        self.assertIn("'ROUND(x, 2)'", rewritten)
+        self.assertIn("ROUND(CAST(a AS NUMERIC), 2)", rewritten)
+        self.assertNotIn("CAST(CAST(", rewritten)
+
+        # 2. Restauration poster_b64 + régénération si poster_b64 est NULL (ancienne campagne)
+        train_tenant_churn(
+            self.db_url,
+            "plateforme-bet-1",
+            dataset_path=self.csv_path,
+            models_dir=self.models_dir,
+        )
+        admin_login = self._login("admin@kora.com", "admin123456789")
+        admin_h = {"Authorization": f"Bearer {admin_login['access_token']}"}
+        c1 = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/campaigns/quick-prepare",
+            json={"language": "fr", "use_cached": False},
+            headers=admin_h,
+        )
+        self.assertEqual(c1.status_code, 200, c1.text)
+        cid = c1.json()["campaign_id"]
+
+        p_path = get_campaign_export_path(self.db_url, "plateforme-bet-1", cid, kind="poster")
+        self.assertTrue(p_path.exists())
+        original_bytes = p_path.read_bytes()
+        p_path.unlink()
+        self.assertFalse(p_path.exists())
+
+        restored = get_campaign_export_path(self.db_url, "plateforme-bet-1", cid, kind="poster")
+        self.assertTrue(restored.exists())
+        self.assertEqual(restored.read_bytes(), original_bytes)
+
+        # Simule une ancienne campagne sans poster_b64 ni fichier sur disque -> régénération propre
+        restored.unlink()
+        with get_connection(self.db_url) as conn:
+            conn.execute("UPDATE campaigns SET poster_b64 = NULL WHERE id = ?", (cid,))
+            conn.commit()
+        regen = get_campaign_export_path(self.db_url, "plateforme-bet-1", cid, kind="poster")
+        self.assertTrue(regen.exists())
+        self.assertGreater(regen.stat().st_size, 1000)
+
+        # 3. Déduplication automatique + suppression manuelle dans l'historique CSV
+        u1 = record_dataset_upload(
+            self.db_url, "plateforme-bet-1",
+            filename="same.csv", file_size_bytes=123, rows_imported=100, profiles_synced=100, content_hash="abc123",
+        )
+        u2 = record_dataset_upload(
+            self.db_url, "plateforme-bet-1",
+            filename="same.csv", file_size_bytes=123, rows_imported=100, profiles_synced=100, content_hash="abc123",
+        )
+        hist = list_dataset_uploads(self.db_url, "plateforme-bet-1")
+        hist_ids = [h["id"] for h in hist]
+        self.assertNotIn(u1, hist_ids)
+        self.assertIn(u2, hist_ids)
+
+        del_resp = self.client.delete(
+            f"/api/v1/workspace/plateforme-bet-1/settings/dataset-uploads/{u2}",
+            headers=admin_h,
+        )
+        self.assertEqual(del_resp.status_code, 200, del_resp.text)
+        self.assertNotIn(u2, [h["id"] for h in list_dataset_uploads(self.db_url, "plateforme-bet-1")])
+
+        # 4. Historique des campagnes générées dans une même discussion (4e onglet)
+        m1 = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "Prépare une campagne sur le meilleur match du moment.", "language": "fr"},
+            headers=admin_h,
+        )
+        self.assertEqual(m1.status_code, 200, m1.text)
+        tid = m1.json()["thread_id"]
+        m2 = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "Prépare une campagne sur le meilleur match du moment.", "thread_id": tid, "language": "fr"},
+            headers=admin_h,
+        )
+        self.assertEqual(m2.status_code, 200, m2.text)
+        detail = self.client.get(
+            f"/api/v1/workspace/plateforme-bet-1/chat/threads/{tid}",
+            headers=admin_h,
+        )
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertGreaterEqual(len(detail.json().get("thread_campaigns") or []), 2)
 
 
 if __name__ == "__main__":

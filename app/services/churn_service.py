@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import csv
 import gc
+import gzip
+import hashlib
 from io import BytesIO, StringIO
 import json
 import logging
@@ -618,6 +620,16 @@ def export_churn_targets_csv(
     return buf.getvalue().encode("utf-8-sig"), filename
 
 
+def _compute_dataset_sha256(path: Path) -> str | None:
+    try:
+        if path.suffix.lower() == ".gz":
+            with gzip.open(path, "rb") as fh:
+                return hashlib.sha256(fh.read()).hexdigest()
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
 def record_dataset_upload(
     db_target: str | Path,
     tenant_slug: str,
@@ -629,29 +641,53 @@ def record_dataset_upload(
     source_kind: str = "manual_csv",
     churn_status: str = "training",
     uploaded_by_email: str | None = None,
+    content_hash: str | None = None,
 ) -> str:
-    """Enregistre une entrée d'historique pour chaque dataset importé ou chargé par défaut."""
+    """Enregistre un import CSV et supprime automatiquement les doublons identiques."""
     upload_id = f"upl_{uuid.uuid4().hex[:12]}"
+    clean_name = (filename or "players.csv").strip()[:180]
+    clean_rows = max(0, int(rows_imported))
     now_iso = _utc_now_iso()
     with get_connection(db_target) as conn:
         tenant = _resolve_tenant(conn, tenant_slug)
+        tid = tenant["id"]
+        # Supprime tout ancien doublon (même contenu binaire ou même nom + même nombre de lignes).
+        if content_hash:
+            conn.execute(
+                """
+                DELETE FROM dataset_uploads
+                WHERE tenant_id = ?
+                  AND (content_hash = ? OR (LOWER(filename) = LOWER(?) AND rows_imported = ?))
+                """,
+                (tid, content_hash, clean_name, clean_rows),
+            )
+        else:
+            conn.execute(
+                """
+                DELETE FROM dataset_uploads
+                WHERE tenant_id = ?
+                  AND LOWER(filename) = LOWER(?) AND rows_imported = ?
+                """,
+                (tid, clean_name, clean_rows),
+            )
         conn.execute(
             """
             INSERT INTO dataset_uploads (
                 id, tenant_id, filename, file_size_bytes, rows_imported,
-                profiles_synced, source_kind, churn_status, uploaded_by_email, uploaded_at_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                profiles_synced, source_kind, churn_status, uploaded_by_email, content_hash, uploaded_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 upload_id,
-                tenant["id"],
-                (filename or "players.csv").strip()[:180],
+                tid,
+                clean_name,
                 max(0, int(file_size_bytes)),
-                max(0, int(rows_imported)),
+                clean_rows,
                 max(0, int(profiles_synced)),
                 source_kind,
                 churn_status,
                 uploaded_by_email,
+                content_hash,
                 now_iso,
             ),
         )
@@ -673,26 +709,67 @@ def update_dataset_upload_churn_status(
         conn.commit()
 
 
+def delete_dataset_upload(
+    db_target: str | Path,
+    tenant_slug: str,
+    upload_id: str,
+) -> dict[str, str]:
+    """Supprime manuellement une entrée de l'historique des imports CSV."""
+    with get_connection(db_target) as conn:
+        tenant = _resolve_tenant(conn, tenant_slug)
+        cur = conn.execute(
+            "DELETE FROM dataset_uploads WHERE id = ? AND tenant_id = ?",
+            (upload_id, tenant["id"]),
+        )
+        conn.commit()
+    if (cur.rowcount or 0) == 0:
+        raise CollectorError(f"Historique introuvable : {upload_id}", status_code=404)
+    return {"status": "deleted", "upload_id": upload_id}
+
+
 def list_dataset_uploads(
     db_target: str | Path,
     tenant_slug: str,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """Retourne l'historique des derniers datasets importés pour une plateforme."""
+    """Retourne l'historique dédupliqué des derniers datasets importés pour une plateforme."""
     with get_connection(db_target) as conn:
         tenant = _resolve_tenant(conn, tenant_slug)
         rows = conn.execute(
             """
             SELECT id, filename, file_size_bytes, rows_imported, profiles_synced,
-                   source_kind, churn_status, uploaded_by_email, uploaded_at_utc
+                   source_kind, churn_status, uploaded_by_email, content_hash, uploaded_at_utc
             FROM dataset_uploads
             WHERE tenant_id = ?
             ORDER BY uploaded_at_utc DESC
             LIMIT ?
             """,
-            (tenant["id"], max(1, min(50, int(limit)))),
+            (tenant["id"], max(1, min(50, int(limit) * 3))),
         ).fetchall()
-    return [dict(r) for r in rows]
+
+        seen_keys: set[tuple[str, int]] = set()
+        seen_hashes: set[str] = set()
+        dup_ids: list[str] = []
+        unique_items: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            name_key = (str(item.get("filename") or "").strip().lower(), int(item.get("rows_imported") or 0))
+            h_val = str(item.get("content_hash") or "").strip()
+            is_dup = name_key in seen_keys or (h_val and h_val in seen_hashes)
+            if is_dup:
+                dup_ids.append(str(item["id"]))
+                continue
+            seen_keys.add(name_key)
+            if h_val:
+                seen_hashes.add(h_val)
+            item.pop("content_hash", None)
+            unique_items.append(item)
+
+        if dup_ids:
+            for did in dup_ids:
+                conn.execute("DELETE FROM dataset_uploads WHERE id = ? AND tenant_id = ?", (did, tenant["id"]))
+            conn.commit()
+    return unique_items[: max(1, min(50, int(limit)))]
 
 
 def bootstrap_default_dataset_if_empty(
@@ -756,6 +833,7 @@ def bootstrap_default_dataset_if_empty(
                 source_kind="default_seed",
                 churn_status="training",
                 uploaded_by_email="system@kora.com",
+                content_hash=_compute_dataset_sha256(dataset_path),
             )
     elif models_count == 0:
         with get_connection(db_target) as conn:
@@ -776,6 +854,7 @@ def bootstrap_default_dataset_if_empty(
                 source_kind="default_seed",
                 churn_status="training",
                 uploaded_by_email="system@kora.com",
+                content_hash=_compute_dataset_sha256(dataset_path),
             )
 
     if models_count == 0 and synced > 0:

@@ -268,3 +268,77 @@ export function CampaignProgressBar({
     </div>
   );
 }
+
+/** Barre globale automatique affichée après 3 s d'attente sur n'importe quelle action. */
+export function GlobalSlowProgressBar({
+  phase,
+  title,
+  subtitle,
+  doneLabel,
+}: {
+  phase: "idle" | "active" | "finishing";
+  title: string;
+  subtitle: string;
+  doneLabel: string;
+}) {
+  const [pct, setPct] = useState(6);
+
+  useEffect(() => {
+    if (phase === "idle") {
+      setPct(6);
+      return;
+    }
+    if (phase === "finishing") {
+      setPct(100);
+      return;
+    }
+    const start = Date.now();
+    setPct(6);
+    const id = window.setInterval(() => {
+      const t = (Date.now() - start) / 1000;
+      let target = 6;
+      if (t < 3.0) {
+        target = 6 + (t / 3.0) * 16;
+      } else if (t < 9.5) {
+        const u = (t - 3.0) / 6.5;
+        target = 22 + Math.pow(u, 0.85) * 52;
+      } else {
+        target = 74 + 19 * (1 - Math.exp(-(t - 9.5) / 10));
+      }
+      setPct(Math.min(93, Math.round(target)));
+    }, 120);
+    return () => window.clearInterval(id);
+  }, [phase]);
+
+  if (phase === "idle") return null;
+
+  return (
+    <div className="global-slow-bar" role="status" aria-live="polite">
+      <div className="global-slow-top-track">
+        <div
+          className={`global-slow-top-fill ${phase === "finishing" ? "is-finishing" : ""}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <div className="global-slow-pill">
+        {phase === "active" && <span className="doherty-spinner" />}
+        <div className="global-slow-text">
+          <strong>{phase === "finishing" ? doneLabel : title}</strong>
+          <span>{`${phase === "finishing" ? "" : `${subtitle} · `}${pct} %`}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Logo Kora affiché dans l'en-tête quand la barre latérale gauche est fermée ou sur mobile. */
+export function HeaderBrandLogo({ showOnDesktop }: { showOnDesktop: boolean }) {
+  return (
+    <div className={`kora-logo-wrap xs header-brand-logo ${showOnDesktop ? "show-desktop" : ""}`}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img className="kora-logo-img logo-for-light" src="/kora_logo_light_bg.png" alt="Kora" />
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img className="kora-logo-img logo-for-dark" src="/kora_logo_dark_bg.png" alt="Kora" />
+    </div>
+  );
+}

@@ -543,6 +543,17 @@ def get_chat_thread_detail(
             (thread_id,),
         ).fetchall()
         latest_deliverables = _build_deliverables_payload_with_conn(conn, clean_slug, thread["last_campaign_id"])
+        seen_cids: set[str] = set()
+        thread_campaigns: list[dict[str, Any]] = []
+        for mr in reversed(msg_rows):
+            cid = mr["campaign_id"]
+            if cid and cid not in seen_cids:
+                seen_cids.add(str(cid))
+                payload = _build_deliverables_payload_with_conn(conn, clean_slug, str(cid))
+                if payload is not None:
+                    thread_campaigns.append(payload)
+        if latest_deliverables and latest_deliverables["campaign_id"] not in seen_cids:
+            thread_campaigns.insert(0, latest_deliverables)
 
     messages: list[dict[str, Any]] = []
     for r in msg_rows:
@@ -563,6 +574,7 @@ def get_chat_thread_detail(
         "thread": dict(thread),
         "messages": messages,
         "latest_deliverables": latest_deliverables,
+        "thread_campaigns": thread_campaigns,
     }
 
 
@@ -831,12 +843,12 @@ def handle_chat_message(
                         if is_en
                         else f"La préparation de la campagne a échoué : {run_result.error_message or 'erreur inconnue'}."
                     )
-    except Exception as exc:
+    except Exception:
         logger.exception("Erreur lors du traitement du message chat (%s)", clean_slug)
         reply_parts = [
-            f"An error interrupted this answer ({exc}). Please try again."
+            "I couldn't complete this analysis right now. Please rephrase your question or try again in a few seconds."
             if is_en
-            else f"Une erreur a interrompu cette réponse ({exc}). Réessaie dans un instant."
+            else "Je n'ai pas pu terminer cette analyse à l'instant. Reformule ta question ou réessaie dans quelques secondes."
         ]
 
     final_content = "\n\n".join(p for p in reply_parts if p).strip()

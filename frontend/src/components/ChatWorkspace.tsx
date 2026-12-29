@@ -18,6 +18,7 @@ import { tr } from "@/lib/i18n";
 import type { ChatMessage, Deliverables, Lang, SettingsPayload } from "@/lib/types";
 import {
   CampaignProgressBar,
+  HeaderBrandLogo,
   MorphIcon,
   PosterFlipLightbox,
   triggerConfirmPulse,
@@ -110,6 +111,7 @@ export function ChatWorkspace({
   settings,
   messages,
   deliverables,
+  threadCampaigns = [],
   loadingThread,
   isSending,
   isGeneratingCampaign,
@@ -123,6 +125,7 @@ export function ChatWorkspace({
   onToggleRight,
   onCloseRight,
   onSendMessage,
+  onSelectDeliverable,
   onUpdateDeliverables,
   onToast,
   onUnauthorized,
@@ -132,6 +135,7 @@ export function ChatWorkspace({
   settings: SettingsPayload | null;
   messages: ChatMessage[];
   deliverables: Deliverables | null;
+  threadCampaigns?: Deliverables[];
   loadingThread?: boolean;
   isSending: boolean;
   isGeneratingCampaign?: boolean;
@@ -145,6 +149,7 @@ export function ChatWorkspace({
   onToggleRight: () => void;
   onCloseRight: () => void;
   onSendMessage: (text: string, opts?: { isCampaignHint?: boolean }) => Promise<void>;
+  onSelectDeliverable?: (del: Deliverables) => void;
   onUpdateDeliverables: (del: Deliverables) => void;
   onToast: (msg: string, isError?: boolean) => void;
   onUnauthorized: () => void;
@@ -159,7 +164,7 @@ export function ChatWorkspace({
   const mailBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const [draft, setDraft] = useState("");
-  const [rightTab, setRightTab] = useState<"poster" | "sms" | "files">("poster");
+  const [rightTab, setRightTab] = useState<"poster" | "sms" | "files" | "history">("poster");
   const [smsText, setSmsText] = useState("");
   const [copiedFlag, setCopiedFlag] = useState(false);
   const [savingSms, setSavingSms] = useState(false);
@@ -298,6 +303,7 @@ export function ChatWorkspace({
                 <PanelLeft size={17} />
               </button>
             )}
+            <HeaderBrandLogo showOnDesktop={leftCollapsed} />
             <span className="dot-teal" />
             <span className="chat-header-name">{`Kora V3 · ${settings?.tenant_name || activeSlug}`}</span>
           </div>
@@ -461,8 +467,8 @@ export function ChatWorkspace({
         </div>
 
         <div className="composer-zone">
-          {/* Loi de Hick : puces rapides visibles sur fil vide, compactées en discussion */}
-          <div className={`quick-chips ${hasConversation ? "is-compact" : ""}`}>
+          {/* Suggestions toujours visibles pour guider l'utilisateur même en cours de discussion */}
+          <div className="quick-chips">
             <button
               type="button"
               className="q-chip"
@@ -558,6 +564,16 @@ export function ChatWorkspace({
             >
               {tr(lang, "tab_files")}
             </button>
+            {threadCampaigns.length > 1 && (
+              <button
+                type="button"
+                className={`tab-btn ${rightTab === "history" ? "active" : ""}`}
+                data-tab="history"
+                onClick={() => setRightTab("history")}
+              >
+                {`${tr(lang, "tab_history")} (${threadCampaigns.length})`}
+              </button>
+            )}
           </div>
           <button type="button" className="icon-btn" onClick={onCloseRight} aria-label="Réduire le panneau">
             <ChevronRight size={15} />
@@ -667,7 +683,43 @@ export function ChatWorkspace({
               </div>
             )}
 
-            {rightTab !== "sms" && (
+            {rightTab === "history" && (
+              <div className="tab-panel mask-reveal" id="panel-history">
+                <p className="history-hint">{tr(lang, "history_select_hint")}</p>
+                <div className="history-camp-list">
+                  {threadCampaigns.map((camp) => {
+                    const isCurrent = camp.campaign_id === deliverables?.campaign_id;
+                    return (
+                      <button
+                        key={camp.campaign_id}
+                        type="button"
+                        className={`history-camp-item ${isCurrent ? "active" : ""}`}
+                        onClick={() => {
+                          onSelectDeliverable?.(camp);
+                          setRightTab("poster");
+                        }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={camp.poster_url}
+                          alt={camp.title}
+                          className="history-camp-thumb"
+                          loading="lazy"
+                        />
+                        <div className="history-camp-meta">
+                          <strong>{camp.title}</strong>
+                          <span>
+                            {`${camp.exported_targets_count || 0} ${tr(lang, "targets_unit")}`}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {rightTab !== "sms" && rightTab !== "history" && (
               <div className="sms-mini-card">
                 <div className="sms-mini-head">
                   <span>{tr(lang, "sms_editable_label")}</span>

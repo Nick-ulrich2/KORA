@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -26,6 +27,7 @@ from app.db.database import get_connection
 from app.routers.deps import AUTH_COOKIE_NAME, AppRuntime
 from app.services.auth_service import AuthError
 from app.services.churn_service import (
+    delete_dataset_upload,
     import_tenant_players_csv,
     list_dataset_uploads,
     record_dataset_upload,
@@ -266,14 +268,35 @@ def _build_settings_payload_with_conn(
     upload_rows = conn.execute(
         """
         SELECT id, filename, file_size_bytes, rows_imported, profiles_synced,
-               source_kind, churn_status, uploaded_by_email, uploaded_at_utc
+               source_kind, churn_status, uploaded_by_email, content_hash, uploaded_at_utc
         FROM dataset_uploads
         WHERE tenant_id = ?
         ORDER BY uploaded_at_utc DESC
-        LIMIT 10
+        LIMIT 30
         """,
         (tid,),
     ).fetchall()
+    seen_keys: set[tuple[str, int]] = set()
+    seen_hashes: set[str] = set()
+    dup_ids: list[str] = []
+    deduped_uploads: list[dict[str, Any]] = []
+    for r in upload_rows:
+        item = dict(r)
+        name_key = (str(item.get("filename") or "").strip().lower(), int(item.get("rows_imported") or 0))
+        h_val = str(item.get("content_hash") or "").strip()
+        if name_key in seen_keys or (h_val and h_val in seen_hashes):
+            dup_ids.append(str(item["id"]))
+            continue
+        seen_keys.add(name_key)
+        if h_val:
+            seen_hashes.add(h_val)
+        item.pop("content_hash", None)
+        deduped_uploads.append(item)
+    if dup_ids:
+        for did in dup_ids:
+            conn.execute("DELETE FROM dataset_uploads WHERE id = ? AND tenant_id = ?", (did, tid))
+        conn.commit()
+    deduped_uploads = deduped_uploads[:10]
 
     raw_ds_config = json.loads(s_row.get("data_source_config_json") or "{}")
     logo_path = str(tenant_dict.get("logo_path") or "")
@@ -294,7 +317,7 @@ def _build_settings_payload_with_conn(
             "type": s_row.get("data_source_type") or "csv",
             "config": _mask_secret(raw_ds_config),
             "players_loaded": int(players_count),
-            "upload_history": [dict(r) for r in upload_rows],
+            "upload_history": deduped_uploads,
         },
         "schedule": {
             "autonomous_enabled": bool(s_row.get("autonomous_enabled", 1)),
@@ -756,6 +779,7 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
             source_kind="manual_csv",
             churn_status="training",
             uploaded_by_email=connected_user.email,
+            content_hash=hashlib.sha256(raw_bytes).hexdigest(),
         )
         background_tasks.add_task(
             _train_churn_in_background,
@@ -771,6 +795,16 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
             "profiles_synced": players_count,
             "churn_training_started": True,
         }
+
+    @router.delete("/api/v1/workspace/{slug}/settings/dataset-uploads/{upload_id}")
+    def delete_workspace_dataset_upload(
+        slug: str,
+        upload_id: str,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ):
+        clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
+        return delete_dataset_upload(runtime.active_db_url, clean_slug, upload_id)
 
     @router.post("/api/v1/workspace/{slug}/events/webhook")
     async def ingest_workspace_webhook_events(

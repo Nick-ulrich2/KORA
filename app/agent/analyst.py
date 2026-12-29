@@ -173,7 +173,7 @@ Tu as accès en LECTURE SEULE aux 5 vues virtuelles SQL déjà filtrées sur la 
 
 Règles strictes :
 - Une seule requête commençant par SELECT (jamais de WITH, INSERT, UPDATE, DELETE, DROP, ni de table brute).
-- Syntaxe compatible SQLite ET PostgreSQL (pas de syntaxe spécifique exotique).
+- Syntaxe compatible SQLite ET PostgreSQL : pour arrondir, écris toujours `ROUND(CAST(expr AS NUMERIC), 2)` (jamais `ROUND(real, int)`).
 - Utilise des alias clairs en snake_case et arrondis avec ROUND(..., 2).
 - Ajoute LIMIT 20 (ou moins) pour les classements et listes.
 """
@@ -426,6 +426,75 @@ def sync_tenant_player_profiles(
     return int(final_count)
 
 
+def _rewrite_postgres_round(sql: str) -> str:
+    """Réécrit ROUND(expr, n) en ROUND(CAST(expr AS NUMERIC), n) pour PostgreSQL."""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        # Préserver les littéraux SQL entre apostrophes sans rien réécrire à l'intérieur.
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if sql[j] == "'":
+                    if j + 1 < n and sql[j + 1] == "'":
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            out.append(sql[i:j])
+            i = j
+            continue
+
+        # Repérer un appel de fonction ROUND( (en dehors d'un identifiant plus long).
+        if (
+            sql[i : i + 5].upper() == "ROUND"
+            and (i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] == "_"))
+        ):
+            k = i + 5
+            while k < n and sql[k].isspace():
+                k += 1
+            if k < n and sql[k] == "(":
+                depth = 1
+                pos = k + 1
+                top_comma = -1
+                in_quote = False
+                while pos < n and depth > 0:
+                    c = sql[pos]
+                    if in_quote:
+                        if c == "'":
+                            if pos + 1 < n and sql[pos + 1] == "'":
+                                pos += 2
+                                continue
+                            in_quote = False
+                    else:
+                        if c == "'":
+                            in_quote = True
+                        elif c == "(":
+                            depth += 1
+                        elif c == ")":
+                            depth -= 1
+                        elif c == "," and depth == 1 and top_comma == -1:
+                            top_comma = pos
+                    pos += 1
+                if depth == 0 and top_comma != -1:
+                    inner_expr = sql[k + 1 : top_comma].strip()
+                    scale_arg = sql[top_comma + 1 : pos - 1].strip()
+                    rewritten_inner = _rewrite_postgres_round(inner_expr)
+                    if re.match(r"^cast\s*\(.*\bas\s+numeric\s*\)$", rewritten_inner, flags=re.IGNORECASE):
+                        out.append(f"ROUND({rewritten_inner}, {scale_arg})")
+                    else:
+                        out.append(f"ROUND(CAST({rewritten_inner} AS NUMERIC), {scale_arg})")
+                    i = pos
+                    continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def execute_readonly_query(
     db_target: str | Path,
     tenant_id: str,
@@ -433,14 +502,19 @@ def execute_readonly_query(
 ) -> tuple[str, list[dict[str, Any]]]:
     """Valide puis exécute la requête SELECT dans le périmètre strict du tenant_id."""
     scoped_select = validate_and_scope_readonly_sql(raw_sql)
-    full_sql = f"{_TENANT_CTES_SQL}{scoped_select}"
+    exec_select = (
+        _rewrite_postgres_round(scoped_select)
+        if normalize_database_url(db_target).startswith("postgresql")
+        else scoped_select
+    )
+    full_sql = f"{_TENANT_CTES_SQL}{exec_select}"
     params = (tenant_id, tenant_id, tenant_id, tenant_id, tenant_id)
 
     with get_connection(db_target) as conn:
         rows = conn.execute(full_sql, params).fetchall()
 
     result_rows = [dict(r) for r in rows]
-    return scoped_select, result_rows
+    return exec_select, result_rows
 
 
 def _is_v2_categories_question(question: str) -> bool:
@@ -468,12 +542,12 @@ def _answer_v2_player_categories(
     sql_personas = (
         "SELECT persona AS categorie, "
         "COUNT(*) AS joueurs, "
-        "ROUND(AVG(COALESCE(churn_risk_pct, 0)), 1) AS risque_moyen_pct, "
+        "ROUND(CAST(AVG(COALESCE(churn_risk_pct, 0)) AS NUMERIC), 1) AS risque_moyen_pct, "
         "SUM(CASE WHEN risk_level = 'Critique' THEN 1 ELSE 0 END) AS critique, "
         "SUM(CASE WHEN risk_level = 'Modéré' THEN 1 ELSE 0 END) AS modere, "
         "SUM(CASE WHEN risk_level = 'Faible' THEN 1 ELSE 0 END) AS faible, "
         "SUM(CASE WHEN responsible_gambling_flag = 1 THEN 1 ELSE 0 END) AS proteges_rg, "
-        "ROUND(AVG(COALESCE(total_stake_usd, 0)), 2) AS mise_moy_usd "
+        "ROUND(CAST(AVG(COALESCE(total_stake_usd, 0)) AS NUMERIC), 2) AS mise_moy_usd "
         "FROM churn_scores "
         "GROUP BY persona "
         "ORDER BY joueurs DESC LIMIT 10"
@@ -486,7 +560,7 @@ def _answer_v2_player_categories(
             "SELECT COALESCE(betting_profile, 'Non classé') AS categorie, "
             "COUNT(*) AS joueurs, "
             "SUM(CASE WHEN responsible_gambling_flag = 1 THEN 1 ELSE 0 END) AS proteges_rg, "
-            "ROUND(AVG(COALESCE(total_stake_usd, 0)), 2) AS mise_moy_usd "
+            "ROUND(CAST(AVG(COALESCE(total_stake_usd, 0)) AS NUMERIC), 2) AS mise_moy_usd "
             "FROM players "
             "GROUP BY betting_profile "
             "ORDER BY joueurs DESC LIMIT 10"
@@ -622,7 +696,7 @@ def _deterministic_sql_fallback(
     if any(w in q_low for w in ("sport", "misé", "mise", "bet", "jeu", "game", "aviator", "casino", "crash")):
         sql = (
             "SELECT COALESCE(favourite_sport, 'N/A') AS sport, COUNT(*) AS players_count, "
-            "ROUND(SUM(COALESCE(total_stake_usd, 0)), 2) AS total_stake "
+            "ROUND(CAST(SUM(COALESCE(total_stake_usd, 0)) AS NUMERIC), 2) AS total_stake "
             "FROM players GROUP BY favourite_sport ORDER BY total_stake DESC LIMIT 5"
         )
         scoped, rows = execute_readonly_query(db_target, tenant_id, sql)
@@ -676,8 +750,8 @@ def _deterministic_sql_fallback(
         "SELECT COUNT(*) AS total_players, "
         "SUM(CASE WHEN days_since_last_activity <= 30 THEN 1 ELSE 0 END) AS active_30d, "
         "SUM(CASE WHEN responsible_gambling_flag = 1 THEN 1 ELSE 0 END) AS rg_protected, "
-        "ROUND(AVG(COALESCE(avg_bet_usd, 0)), 2) AS avg_bet, "
-        "ROUND(SUM(COALESCE(total_stake_usd, 0)), 2) AS total_stake "
+        "ROUND(CAST(AVG(COALESCE(avg_bet_usd, 0)) AS NUMERIC), 2) AS avg_bet, "
+        "ROUND(CAST(SUM(COALESCE(total_stake_usd, 0)) AS NUMERIC), 2) AS total_stake "
         "FROM players"
     )
     scoped, rows = execute_readonly_query(db_target, tenant_id, sql)

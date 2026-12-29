@@ -5,7 +5,7 @@ import { Eye, EyeOff, Menu, PanelLeft, Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type { AdminUsersPayload, Lang, UserOut, UserRole } from "@/lib/types";
-import { MorphIcon, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
+import { HeaderBrandLogo, MorphIcon, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -207,6 +207,7 @@ export function UsersView({
               <PanelLeft size={18} />
             </button>
           )}
+          <HeaderBrandLogo showOnDesktop={leftCollapsed} />
           <div>
             <h1>{tr(lang, "users_title")}</h1>
             <p>{tr(lang, "users_subtitle")}</p>

@@ -298,6 +298,13 @@ export const I18N = {
     modal_delete_user_confirm: "Supprimer définitivement",
     switching_platform: "Changement…",
     loading_thread: "Chargement de la discussion…",
+    tab_history: "Historique",
+    history_select_hint: "Cliquez sur une campagne pour afficher son affiche et ses fichiers.",
+    global_slow_title: "Traitement en cours…",
+    global_slow_sub: "Connexion au serveur en cours, merci de patienter…",
+    global_slow_done: "Terminé !",
+    toast_upload_deleted: "Fichier retiré de l'historique.",
+    delete_upload_label: "Supprimer de l'historique",
   },
   en: {
     auth_title: "Sign in to Kora",
@@ -595,6 +602,13 @@ export const I18N = {
     modal_delete_user_confirm: "Delete permanently",
     switching_platform: "Switching…",
     loading_thread: "Loading conversation…",
+    tab_history: "History",
+    history_select_hint: "Click any campaign to open its poster and files.",
+    global_slow_title: "Working on your request…",
+    global_slow_sub: "Connecting to server, please wait…",
+    global_slow_done: "Done!",
+    toast_upload_deleted: "Dataset removed from history.",
+    delete_upload_label: "Remove from history",
   },
 } as const;
 

@@ -1,11 +1,11 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { CalendarClock, FileUp, Menu, PanelLeft, Save, Upload } from "lucide-react";
+import { CalendarClock, FileUp, Menu, PanelLeft, Save, Trash2, Upload } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { formatShortDay, tr } from "@/lib/i18n";
 import type { DataSourceType, Deliverables, Lang, PlanSummaryPayload, SettingsPayload } from "@/lib/types";
-import { CampaignProgressBar, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
+import { CampaignProgressBar, HeaderBrandLogo, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -129,17 +129,50 @@ export function SettingsView({
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
 
-  // Interroge le backend toutes les 5s uniquement tant qu'un import CSV est en cours d'analyse Churn.
+  // Interroge le backend toutes les 5s uniquement tant qu'un import CSV est en cours d'analyse Churn (sans barre 3s).
   useEffect(() => {
     const hasTraining = (settings?.data_source.upload_history || []).some(
       (item) => item.churn_status === "training"
     );
     if (!hasTraining) return;
     const timer = window.setInterval(() => {
-      void onReloadSettings();
+      void apiFetch<SettingsPayload>(
+        `/api/v1/workspace/${activeSlug}/settings`,
+        { skipSlowBar: true },
+        onUnauthorized
+      )
+        .then((next) => {
+          if (onSettingsUpdated && next?.tenant_slug) onSettingsUpdated(next);
+          else void onReloadSettings();
+        })
+        .catch(() => undefined);
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [settings?.data_source.upload_history, onReloadSettings]);
+  }, [settings?.data_source.upload_history, activeSlug, onSettingsUpdated, onReloadSettings, onUnauthorized]);
+
+  const handleDeleteUpload = async (uploadId: string) => {
+    if (!settings) return;
+    const previousHistory = settings.data_source.upload_history || [];
+    const nextHistory = previousHistory.filter((item) => item.id !== uploadId);
+    onSettingsUpdated?.({
+      ...settings,
+      data_source: { ...settings.data_source, upload_history: nextHistory },
+    });
+    try {
+      await apiFetch(
+        `/api/v1/workspace/${activeSlug}/settings/dataset-uploads/${uploadId}`,
+        { method: "DELETE" },
+        onUnauthorized
+      );
+      onToast(tr(lang, "toast_upload_deleted"));
+    } catch (err) {
+      onSettingsUpdated?.({
+        ...settings,
+        data_source: { ...settings.data_source, upload_history: previousHistory },
+      });
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    }
+  };
 
   const handleSave = async () => {
     if (!isTimeValid) {
@@ -376,6 +409,7 @@ export function SettingsView({
               <PanelLeft size={18} />
             </button>
           )}
+          <HeaderBrandLogo showOnDesktop={leftCollapsed} />
           <div>
             <h1>
               {tr(lang, "nav_settings")} · {settings?.tenant_name || activeSlug}
@@ -575,6 +609,15 @@ export function SettingsView({
                         <span className={`upload-badge ${item.churn_status}`}>
                           {statusText}
                         </span>
+                        <button
+                          type="button"
+                          className="icon-btn upload-del-btn"
+                          aria-label={tr(lang, "delete_upload_label")}
+                          title={tr(lang, "delete_upload_label")}
+                          onClick={() => void handleDeleteUpload(item.id)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
                       </div>
                     </div>
                   );
