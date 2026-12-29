@@ -746,3 +746,153 @@ def evaluate_due_campaign_plans(
             )
 
     return results
+
+
+def get_cached_ready_campaign(
+    db_target: str | Path,
+    tenant_slug: str,
+    exports_root: Path | None = None,
+    max_age_hours: int = 24,
+) -> dict[str, Any] | None:
+    """Retourne la dernière campagne prête en cache si ses fichiers PNG/Excel existent sur disque."""
+    from app.services.strategy_service import get_campaign_export_path
+
+    clean_slug = tenant_slug.strip().lower()
+    cutoff_dt = _utc_now() - timedelta(hours=max(1, int(max_age_hours)))
+
+    with get_connection(db_target) as conn:
+        tenant = conn.execute(
+            "SELECT id, slug FROM tenants WHERE slug = ? AND is_active = 1",
+            (clean_slug,),
+        ).fetchone()
+        if tenant is None:
+            return None
+        rows = conn.execute(
+            """
+            SELECT c.id, c.title, c.target_segment, c.brief_json, c.sms_text,
+                   c.model_used, c.created_at_utc,
+                   COALESCE(f.launch_status, 'proposed') AS launch_status,
+                   f.not_launched_reason,
+                   f.updated_at_utc AS feedback_updated_at_utc
+            FROM campaigns c
+            LEFT JOIN campaign_feedback f ON f.campaign_id = c.id
+            WHERE c.tenant_id = ?
+            ORDER BY c.created_at_utc DESC
+            LIMIT 5
+            """,
+            (tenant["id"],),
+        ).fetchall()
+
+    for r in rows:
+        created_dt = _parse_iso_dt(r["created_at_utc"])
+        if created_dt is not None and created_dt < cutoff_dt:
+            continue
+        cid = str(r["id"])
+        try:
+            poster_path = get_campaign_export_path(db_target, clean_slug, cid, kind="poster")
+            excel_path = get_campaign_export_path(db_target, clean_slug, cid, kind="excel")
+        except CollectorError:
+            continue
+        if not (poster_path.exists() and excel_path.exists()):
+            continue
+
+        blob = json.loads(r["brief_json"] or "{}")
+        base_url = f"/api/v1/workspace/{clean_slug}/campaigns/{cid}"
+        deliverables = {
+            "campaign_id": cid,
+            "title": r["title"],
+            "target_segment": r["target_segment"],
+            "sms_text": r["sms_text"] or "",
+            "model_used": r["model_used"] or "",
+            "exported_targets_count": int(blob.get("exported_targets_count") or 0),
+            "poster_url": f"{base_url}/poster",
+            "pdf_url": f"{base_url}/pdf",
+            "excel_url": f"{base_url}/excel",
+            "pack_zip_url": f"{base_url}/pack.zip",
+            "created_at_utc": r["created_at_utc"],
+        }
+        campaign_item = {
+            **deliverables,
+            "launch_status": str(r["launch_status"] or "proposed"),
+            "not_launched_reason": r["not_launched_reason"],
+            "feedback_updated_at_utc": r["feedback_updated_at_utc"],
+        }
+        return {
+            "cached": True,
+            "campaign_id": cid,
+            "deliverables": deliverables,
+            "campaign_item": campaign_item,
+            "qa_score": None,
+        }
+    return None
+
+
+def prewarm_cached_campaign_if_needed(
+    db_target: str | Path,
+    tenant_slug: str,
+    settings: Settings | None = None,
+    models_dir: Path | None = None,
+    exports_root: Path | None = None,
+    scraper_override=None,
+    dataset_path_override: Path | None = None,
+    strategy_generator_override=None,
+) -> dict[str, Any]:
+    """Prépare en tâche de fond une campagne en cache sur le match phare si aucune n'est prête."""
+    from app.agent.contracts import AgentRunRequest
+    from app.agent.supervisor import run_autonomous_agent_cycle
+
+    clean_slug = tenant_slug.strip().lower()
+    existing = get_cached_ready_campaign(
+        db_target,
+        clean_slug,
+        exports_root=exports_root,
+        max_age_hours=12,
+    )
+    if existing is not None:
+        return {"status": "cache_hit", "campaign_id": existing["campaign_id"]}
+
+    with get_connection(db_target) as conn:
+        tenant = conn.execute(
+            "SELECT id FROM tenants WHERE slug = ? AND is_active = 1",
+            (clean_slug,),
+        ).fetchone()
+        if tenant is None:
+            return {"status": "tenant_missing"}
+        has_model = (
+            conn.execute(
+                "SELECT COUNT(*) AS cnt FROM model_registry WHERE tenant_id = ? AND is_production = 1",
+                (tenant["id"],),
+            ).fetchone()["cnt"]
+            > 0
+        )
+    if not has_model:
+        return {"status": "no_model_yet"}
+
+    cfg = settings or get_settings()
+    req = AgentRunRequest(
+        trigger_source="api",
+        language="fr",
+        risk_scope="at_risk",
+        target_persona="ALL",
+        dry_run=True,
+        idempotency_key=f"prewarm_{clean_slug}_{_utc_now().strftime('%Y%m%d%H')}",
+        max_qa_retries=0,
+        refresh_sports=False,
+        use_vision_qa=False,
+    )
+    result = run_autonomous_agent_cycle(
+        db_target=db_target,
+        tenant_slug=clean_slug,
+        req=req,
+        settings=cfg,
+        scraper_override=scraper_override,
+        dataset_path_override=dataset_path_override,
+        models_dir_override=models_dir,
+        strategy_generator_override=strategy_generator_override,
+        exports_root=exports_root,
+    )
+    return {
+        "status": "prewarmed" if result.campaign_id else "failed",
+        "campaign_id": result.campaign_id,
+        "error": result.error_message,
+    }

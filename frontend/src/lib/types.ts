@@ -222,3 +222,27 @@ export interface PlanSummaryPayload {
     updated_at_utc: string;
   }[];
 }
+
+export interface BootstrapPayload {
+  settings: SettingsPayload;
+  plan: PlanSummaryPayload;
+  threads: ChatThread[];
+  campaigns: CampaignListPayload;
+}
+
+export interface QuickPreparePayload {
+  cached: boolean;
+  campaign_id: string;
+  deliverables: Deliverables;
+  campaign_item: CampaignListItem;
+  qa_score?: number | null;
+}
+
+export interface ChatMessageResponse {
+  thread_id: string;
+  thread?: ChatThread;
+  intent?: string;
+  language?: Lang;
+  message: ChatMessage;
+  deliverables: Deliverables | null;
+}

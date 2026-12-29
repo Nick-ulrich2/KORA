@@ -2463,3 +2463,327 @@ select.input-ok {
   border-color: var(--crimson-border);
   color: var(--crimson-text);
 }
+
+/* =========================================================
+   HIÉRARCHIE SIDEBAR : Campagnes -> Assistant Chat (sous-discussions)
+   ========================================================= */
+.sb-main-nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 0 8px;
+}
+.sb-chat-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sb-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.sb-chat-head .nav-btn {
+  flex: 1;
+  min-width: 0;
+}
+.sb-sub-toggle {
+  flex-shrink: 0;
+  transition: transform 0.16s ease;
+}
+.sb-sub-toggle.open {
+  transform: rotate(0deg);
+}
+.sb-sub-toggle:not(.open) {
+  transform: rotate(-90deg);
+}
+.sb-chat-sub {
+  margin-left: 14px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.new-chat-sub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  transition: background 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+}
+.new-chat-sub-btn:hover {
+  background: var(--hover);
+  border-color: var(--crimson-border);
+  color: var(--text);
+}
+.sb-sub-label {
+  padding: 4px 6px 2px;
+  font-size: 10.5px;
+}
+
+/* =========================================================
+   BARRE DE PROGRESSION CAMPAGNE (lent au début -> rapide à la fin)
+   ========================================================= */
+.campaign-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--crimson-border);
+  box-shadow: var(--shadow-card);
+}
+.campaign-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.campaign-progress-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.campaign-progress-pct {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--crimson-text);
+  font-variant-numeric: tabular-nums;
+}
+.campaign-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.campaign-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--crimson);
+  transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.campaign-progress-fill.is-finishing {
+  transition: width 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.campaign-progress-stage {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* =========================================================
+   HEADER & APERÇU RAPIDE CAMPAGNE (VUE CAMPAGNES)
+   ========================================================= */
+.campaigns-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.campaign-ready-preview {
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--crimson-border);
+  box-shadow: var(--shadow-card);
+}
+.ready-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.ready-preview-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  color: var(--text);
+}
+.ready-preview-grid {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.ready-preview-poster {
+  width: 150px;
+  height: 150px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+  background: var(--surface-alt);
+}
+.ready-preview-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ready-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.ready-preview-body h3 {
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ready-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* =========================================================
+   CORRECTIFS MOBILE RESPONSIVE (<= 860px & <= 600px)
+   ========================================================= */
+@media (max-width: 860px) {
+  .app-shell {
+    height: 100vh;
+    height: 100dvh;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .chat-col,
+  .settings-screen,
+  .campaign-body,
+  .settings-title-wrap {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .settings-title-wrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .settings-title-wrap h1 {
+    font-size: 20px;
+    line-height: 1.2;
+    word-break: break-word;
+  }
+  .settings-save-group,
+  .campaigns-header-actions,
+  .plan-banner-btns {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .settings-save-group > button,
+  .campaigns-header-actions > button {
+    flex: 1;
+    min-width: 180px;
+    justify-content: center;
+  }
+  .auth-panel {
+    justify-content: flex-start;
+    padding: 16px 16px 28px;
+    gap: 18px;
+    min-height: 100dvh;
+  }
+  .auth-topbar {
+    position: static;
+    width: 100%;
+    justify-content: flex-end;
+    margin-bottom: 4px;
+  }
+  .auth-version {
+    position: static;
+    margin-top: auto;
+    padding-top: 12px;
+  }
+  .data-table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .composer-zone {
+    padding: 10px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+  .deliverables-actions {
+    flex-wrap: wrap;
+  }
+  .deliverables-actions > a,
+  .deliverables-actions > button {
+    flex: 1;
+    min-width: 140px;
+    justify-content: center;
+  }
+  .campaign-top-row,
+  .campaign-actions-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .wizard-footer {
+    flex-wrap: wrap;
+  }
+  .wizard-footer > button {
+    flex: 1;
+    min-width: 130px;
+    justify-content: center;
+  }
+  .ready-preview-grid {
+    grid-template-columns: 1fr;
+  }
+  .ready-preview-poster {
+    width: 100%;
+    height: 190px;
+  }
+  .sb-main-nav {
+    overscroll-behavior: contain;
+  }
+}
+
+@media (max-width: 600px) {
+  .metrics-row {
+    grid-template-columns: 1fr;
+  }
+  .upload-history-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .upload-history-badges {
+    justify-content: flex-start;
+  }
+  .campaigns-filter-bar {
+    gap: 6px;
+  }
+  .campaigns-filter-bar .seg-tab {
+    font-size: 11.5px;
+    padding: 6px 9px;
+  }
+  .campaign-feedback-btns {
+    width: 100%;
+  }
+  .campaign-feedback-btns > button {
+    flex: 1;
+    min-width: 150px;
+    justify-content: center;
+  }
+}

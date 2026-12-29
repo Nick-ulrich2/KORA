@@ -183,3 +183,88 @@ export function PosterFlipLightbox({
     </div>
   );
 }
+
+/** Barre de progression campagne : démarre lentement puis accélère et termine à 100 % avec le résultat. */
+export function CampaignProgressBar({
+  active,
+  finishing = false,
+  title,
+  stages,
+  doneLabel,
+}: {
+  active: boolean;
+  finishing?: boolean;
+  title: string;
+  stages: string[];
+  doneLabel: string;
+}) {
+  const [pct, setPct] = useState(4);
+
+  useEffect(() => {
+    if (!active && !finishing) {
+      setPct(4);
+      return;
+    }
+    if (finishing) {
+      setPct(100);
+      return;
+    }
+    const start = Date.now();
+    setPct(4);
+    const id = window.setInterval(() => {
+      const t = (Date.now() - start) / 1000;
+      let target = 4;
+      if (t < 3.5) {
+        // Démarrage volontairement lent et progressif (4 % → 18 %).
+        target = 4 + (t / 3.5) * 14;
+      } else if (t < 11) {
+        // Accélération nette au milieu (18 % → 72 %).
+        const u = (t - 3.5) / 7.5;
+        target = 18 + Math.pow(u, 0.85) * 54;
+      } else {
+        // Continue d'avancer jusqu'à 92 % sans se bloquer.
+        target = 72 + 20 * (1 - Math.exp(-(t - 11) / 10));
+      }
+      setPct(Math.min(92, Math.round(target)));
+    }, 120);
+    return () => window.clearInterval(id);
+  }, [active, finishing]);
+
+  if (!active && !finishing) return null;
+
+  const idx = finishing
+    ? stages.length - 1
+    : pct < 22
+    ? 0
+    : pct < 50
+    ? 1
+    : pct < 78
+    ? 2
+    : Math.min(3, stages.length - 1);
+  const stageText = finishing ? doneLabel : stages[idx] || stages[0] || title;
+
+  return (
+    <div className="campaign-progress-card mask-reveal" role="status" aria-live="polite">
+      <div className="campaign-progress-head">
+        <span className="campaign-progress-title">
+          {!finishing && <span className="doherty-spinner" />}
+          <span>{finishing ? doneLabel : title}</span>
+        </span>
+        <span className="campaign-progress-pct">{`${pct} %`}</span>
+      </div>
+      <div
+        className="campaign-progress-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+      >
+        <div
+          className={`campaign-progress-fill ${finishing ? "is-finishing" : ""}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <div className="campaign-progress-stage">{stageText}</div>
+    </div>
+  );
+}

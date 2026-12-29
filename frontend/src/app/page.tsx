@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CampaignPlanWizard } from "@/components/CampaignPlanWizard";
 import { CampaignsView } from "@/components/CampaignsView";
 import { ChatWorkspace } from "@/components/ChatWorkspace";
@@ -11,7 +11,10 @@ import { UsersView } from "@/components/UsersView";
 import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type {
+  BootstrapPayload,
+  CampaignListPayload,
   ChatMessage,
+  ChatMessageResponse,
   ChatThread,
   Deliverables,
   Lang,
@@ -23,27 +26,52 @@ import type {
   ViewName,
 } from "@/lib/types";
 
+interface ThreadCacheEntry {
+  messages: ChatMessage[];
+  deliverables: Deliverables | null;
+}
+
 export default function HomePage() {
   const [booting, setBooting] = useState(true);
   const [lang, setLang] = useState<Lang>("fr");
   const [theme, setTheme] = useState<Theme>("dark");
   const [user, setUser] = useState<UserOut | null>(null);
   const [activeSlug, setActiveSlug] = useState("");
-  const [activeView, setActiveView] = useState<ViewName>("chat");
+  const [activeView, setActiveView] = useState<ViewName>("campaigns");
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [planSummary, setPlanSummary] = useState<PlanSummaryPayload | null>(null);
+  const [campaignsPayload, setCampaignsPayload] = useState<CampaignListPayload | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [deliverables, setDeliverables] = useState<Deliverables | null>(null);
+  const [loadingThread, setLoadingThread] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [isGeneratingCampaign, setIsGeneratingCampaign] = useState(false);
+  const [finishingCampaign, setFinishingCampaign] = useState(false);
+  const [switchingTenant, setSwitchingTenant] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [hasUnreadDeliverables, setHasUnreadDeliverables] = useState(false);
   const [contextFlash, setContextFlash] = useState(false);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [pendingView, setPendingView] = useState<ViewName | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const threadCacheRef = useRef<Map<string, ThreadCacheEntry>>(new Map());
+  const activeSlugRef = useRef<string>("");
+  const activeThreadIdRef = useRef<string | null>(null);
+  const threadSwitchSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    activeSlugRef.current = activeSlug;
+  }, [activeSlug]);
+
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
 
   const showToast = useCallback((message: string, isError = false) => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -54,9 +82,14 @@ export default function HomePage() {
   }, []);
 
   const handleUnauthorized = useCallback(() => {
+    threadCacheRef.current.clear();
     setUser(null);
     setActiveSlug("");
     setSettings(null);
+    setCampaignsPayload(null);
+    setThreads([]);
+    setMessages([]);
+    setDeliverables(null);
   }, []);
 
   useEffect(() => {
@@ -82,6 +115,14 @@ export default function HomePage() {
     localStorage.setItem("kora_lang", lang);
   }, [lang]);
 
+  const consumeFirstSessionCache = useCallback((slug: string): boolean => {
+    if (typeof window === "undefined" || !slug) return false;
+    const key = `kora_camp_cache_used_${slug}`;
+    if (sessionStorage.getItem(key) === "1") return false;
+    sessionStorage.setItem(key, "1");
+    return true;
+  }, []);
+
   const loadSettings = useCallback(
     async (slug: string) => {
       if (!slug) return;
@@ -90,20 +131,7 @@ export default function HomePage() {
         {},
         handleUnauthorized
       );
-      setSettings(data);
-    },
-    [handleUnauthorized]
-  );
-
-  const loadThreads = useCallback(
-    async (slug: string) => {
-      if (!slug) return;
-      const data = await apiFetch<{ threads: ChatThread[] }>(
-        `/api/v1/workspace/${slug}/chat/threads`,
-        {},
-        handleUnauthorized
-      );
-      setThreads(data.threads || []);
+      if (activeSlugRef.current === slug) setSettings(data);
     },
     [handleUnauthorized]
   );
@@ -117,9 +145,9 @@ export default function HomePage() {
           {},
           handleUnauthorized
         );
-        setPlanSummary(data);
+        if (activeSlugRef.current === slug) setPlanSummary(data);
       } catch {
-        setPlanSummary(null);
+        if (activeSlugRef.current === slug) setPlanSummary(null);
       }
     },
     [handleUnauthorized]
@@ -127,13 +155,29 @@ export default function HomePage() {
 
   const bootstrapWorkspace = useCallback(
     async (slug: string) => {
+      threadSwitchSeqRef.current += 1;
+      threadCacheRef.current.clear();
       setActiveSlug(slug);
+      activeSlugRef.current = slug;
       setActiveThreadId(null);
+      activeThreadIdRef.current = null;
       setMessages([]);
       setDeliverables(null);
-      await Promise.all([loadSettings(slug), loadThreads(slug), loadPlanSummary(slug)]);
+      setLoadingThread(false);
+      setSettingsDirty(false);
+
+      const boot = await apiFetch<BootstrapPayload>(
+        `/api/v1/workspace/${slug}/bootstrap`,
+        {},
+        handleUnauthorized
+      );
+      if (activeSlugRef.current !== slug) return;
+      setSettings(boot.settings);
+      setPlanSummary(boot.plan);
+      setThreads(boot.threads || []);
+      setCampaignsPayload(boot.campaigns || null);
     },
-    [loadSettings, loadThreads, loadPlanSummary]
+    [handleUnauthorized]
   );
 
   useEffect(() => {
@@ -143,6 +187,7 @@ export default function HomePage() {
         const me = await apiFetch<UserOut>("/api/v1/auth/me");
         if (!active) return;
         setUser(me);
+        setActiveView("campaigns");
         await bootstrapWorkspace(me.tenant_slug);
       } catch {
         if (active) setUser(null);
@@ -156,80 +201,181 @@ export default function HomePage() {
   }, [bootstrapWorkspace]);
 
   const handleOpenThread = async (threadId: string) => {
-    if (!activeSlug) return;
+    const slug = activeSlugRef.current;
+    if (!slug) return;
     setActiveView("chat");
     setActiveThreadId(threadId);
+    activeThreadIdRef.current = threadId;
+    const seq = ++threadSwitchSeqRef.current;
+    const cacheKey = `${slug}:${threadId}`;
+    const cached = threadCacheRef.current.get(cacheKey);
+
+    if (cached) {
+      setMessages(cached.messages);
+      setDeliverables(cached.deliverables);
+      setLoadingThread(false);
+      if (cached.deliverables && window.innerWidth > 860) {
+        setRightCollapsed(false);
+      }
+      return;
+    }
+
+    setMessages([]);
+    setDeliverables(null);
+    setLoadingThread(true);
     try {
       const detail = await apiFetch<{
         messages: ChatMessage[];
         latest_deliverables: Deliverables | null;
-      }>(`/api/v1/workspace/${activeSlug}/chat/threads/${threadId}`, {}, handleUnauthorized);
+      }>(`/api/v1/workspace/${slug}/chat/threads/${threadId}`, {}, handleUnauthorized);
+      threadCacheRef.current.set(cacheKey, {
+        messages: detail.messages || [],
+        deliverables: detail.latest_deliverables || null,
+      });
+      if (threadSwitchSeqRef.current !== seq || activeSlugRef.current !== slug) return;
       setMessages(detail.messages || []);
       setDeliverables(detail.latest_deliverables || null);
-      if (detail.latest_deliverables) {
+      if (detail.latest_deliverables && window.innerWidth > 860) {
         setRightCollapsed(false);
       }
     } catch (err) {
+      if (threadSwitchSeqRef.current !== seq) return;
       showToast(err instanceof Error ? err.message : "Erreur", true);
+    } finally {
+      if (threadSwitchSeqRef.current === seq) {
+        setLoadingThread(false);
+      }
     }
   };
 
   const handleDeleteThread = async (threadId: string) => {
-    if (!activeSlug) return;
+    const slug = activeSlugRef.current;
+    if (!slug) return;
+    const previousThreads = threads;
+    const cacheKey = `${slug}:${threadId}`;
+    const previousCache = threadCacheRef.current.get(cacheKey);
+
+    // Suppression instantanée côté interface (0 ms).
+    threadCacheRef.current.delete(cacheKey);
+    setThreads((prev) => prev.filter((th) => th.id !== threadId));
+    if (activeThreadIdRef.current === threadId) {
+      threadSwitchSeqRef.current += 1;
+      setActiveThreadId(null);
+      activeThreadIdRef.current = null;
+      setMessages([]);
+      setDeliverables(null);
+      setLoadingThread(false);
+    }
+
     try {
       await apiFetch(
-        `/api/v1/workspace/${activeSlug}/chat/threads/${threadId}`,
+        `/api/v1/workspace/${slug}/chat/threads/${threadId}`,
         { method: "DELETE" },
         handleUnauthorized
       );
-      if (activeThreadId === threadId) {
-        setActiveThreadId(null);
-        setMessages([]);
-        setDeliverables(null);
-      }
-      await loadThreads(activeSlug);
     } catch (err) {
+      if (activeSlugRef.current === slug) {
+        if (previousCache) threadCacheRef.current.set(cacheKey, previousCache);
+        setThreads(previousThreads);
+      }
       showToast(err instanceof Error ? err.message : "Erreur", true);
     }
   };
 
-  const handleSendMessage = async (text: string) => {
-    if (!activeSlug || isSending) return;
+  const handleSendMessage = async (text: string, opts?: { isCampaignHint?: boolean }) => {
+    const originSlug = activeSlugRef.current;
+    const originThreadId = activeThreadIdRef.current;
+    if (!originSlug || isSending) return;
+
+    const looksLikeCampaign =
+      Boolean(opts?.isCampaignHint) ||
+      /\b(campagne|campaign|pack|affiche|poster)\b/i.test(text);
+    const useCached = looksLikeCampaign ? consumeFirstSessionCache(originSlug) : false;
+
+    const sendSeq = ++threadSwitchSeqRef.current;
     setIsSending(true);
-    setMessages((prev) => [...prev, { role: "user", content: text }]);
+    if (looksLikeCampaign && !useCached) {
+      setIsGeneratingCampaign(true);
+      setFinishingCampaign(false);
+    }
+    const optimisticUserMsg: ChatMessage = { role: "user", content: text };
+    setMessages((prev) => [...prev, optimisticUserMsg]);
+
     try {
-      const resp = await apiFetch<{
-        thread_id: string;
-        message: ChatMessage;
-        deliverables: Deliverables | null;
-      }>(
-        `/api/v1/workspace/${activeSlug}/chat/message`,
+      const resp = await apiFetch<ChatMessageResponse>(
+        `/api/v1/workspace/${originSlug}/chat/message`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             message: text,
-            thread_id: activeThreadId,
+            thread_id: originThreadId,
             language: lang,
+            use_cached_campaign: useCached,
           }),
         },
         handleUnauthorized
       );
-      setActiveThreadId(resp.thread_id);
-      setMessages((prev) => [...prev, resp.message]);
-      if (resp.deliverables) {
-        setDeliverables(resp.deliverables);
-        if (window.innerWidth <= 860) {
-          setHasUnreadDeliverables(true);
-        } else {
-          setRightCollapsed(false);
-          setHasUnreadDeliverables(false);
-          localStorage.setItem("kora_right_collapsed", "0");
+
+      if (looksLikeCampaign && !useCached) {
+        setFinishingCampaign(true);
+        window.setTimeout(() => {
+          setIsGeneratingCampaign(false);
+          setFinishingCampaign(false);
+        }, 380);
+      }
+
+      const targetCacheKey = `${originSlug}:${resp.thread_id}`;
+      const baseEntry =
+        threadCacheRef.current.get(targetCacheKey) ||
+        (originThreadId ? threadCacheRef.current.get(`${originSlug}:${originThreadId}`) : undefined) ||
+        { messages: [], deliverables: null };
+
+      const nextMessages = [...baseEntry.messages, optimisticUserMsg, resp.message];
+      const nextDeliverables = resp.deliverables || baseEntry.deliverables;
+      threadCacheRef.current.set(targetCacheKey, {
+        messages: nextMessages,
+        deliverables: nextDeliverables,
+      });
+
+      if (resp.thread && activeSlugRef.current === originSlug) {
+        const updatedThread = resp.thread;
+        setThreads((prev) => [
+          updatedThread,
+          ...prev.filter((th) => th.id !== updatedThread.id),
+        ]);
+      }
+
+      const stillSameThread =
+        activeSlugRef.current === originSlug &&
+        (activeThreadIdRef.current === originThreadId || activeThreadIdRef.current === resp.thread_id);
+
+      if (stillSameThread && threadSwitchSeqRef.current === sendSeq) {
+        setActiveThreadId(resp.thread_id);
+        activeThreadIdRef.current = resp.thread_id;
+        setMessages((prev) => [...prev, resp.message]);
+        if (resp.deliverables) {
+          setDeliverables(resp.deliverables);
+          if (window.innerWidth <= 860) {
+            setHasUnreadDeliverables(true);
+          } else {
+            setRightCollapsed(false);
+            setHasUnreadDeliverables(false);
+            localStorage.setItem("kora_right_collapsed", "0");
+          }
         }
       }
-      await loadThreads(activeSlug);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Erreur", true);
+      setIsGeneratingCampaign(false);
+      setFinishingCampaign(false);
+      const errText = err instanceof Error ? err.message : "Erreur";
+      showToast(errText, true);
+      if (activeSlugRef.current === originSlug && threadSwitchSeqRef.current === sendSeq) {
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: errText },
+        ]);
+      }
     } finally {
       setIsSending(false);
     }
@@ -241,13 +387,16 @@ export default function HomePage() {
     } catch {
       // Ignore
     }
+    threadCacheRef.current.clear();
     setUser(null);
     setActiveSlug("");
-    setActiveView("chat");
+    setActiveView("campaigns");
     setSettings(null);
+    setCampaignsPayload(null);
     setThreads([]);
     setMessages([]);
     setDeliverables(null);
+    setSettingsDirty(false);
   };
 
   const setLeft = (val: boolean) => {
@@ -260,16 +409,44 @@ export default function HomePage() {
     localStorage.setItem("kora_right_collapsed", val ? "1" : "0");
   };
 
-  const handleSelectTenant = async (slug: string) => {
-    if (slug === activeSlug) return;
+  const performSwitchView = (v: ViewName) => {
+    if (v === "users" && user?.role !== "group_admin") return;
+    setActiveView(v);
     setMobileMenuOpen(false);
+    if (v === "settings") {
+      void loadSettings(activeSlug);
+      void loadPlanSummary(activeSlug);
+    }
+    if (v === "campaigns") {
+      void loadPlanSummary(activeSlug);
+    }
+  };
+
+  const requestSwitchView = (v: ViewName) => {
+    if (activeView === "settings" && v !== "settings" && settingsDirty) {
+      setPendingView(v);
+      return;
+    }
+    performSwitchView(v);
+  };
+
+  const handleSelectTenant = async (slug: string) => {
+    if (slug === activeSlug || switchingTenant) return;
+    setMobileMenuOpen(false);
+    setSwitchingTenant(true);
     const targetName =
       settings?.allowed_tenants?.find((tn) => tn.slug === slug)?.name || slug;
-    await bootstrapWorkspace(slug);
-    setHasUnreadDeliverables(false);
-    setContextFlash(true);
-    window.setTimeout(() => setContextFlash(false), 900);
-    showToast(`${tr(lang, "platform_switched")} ${targetName}`);
+    try {
+      await bootstrapWorkspace(slug);
+      setHasUnreadDeliverables(false);
+      setContextFlash(true);
+      window.setTimeout(() => setContextFlash(false), 900);
+      showToast(`${tr(lang, "platform_switched")} ${targetName}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Erreur", true);
+    } finally {
+      setSwitchingTenant(false);
+    }
   };
 
   if (booting) {
@@ -290,7 +467,7 @@ export default function HomePage() {
           onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
           onAuthenticated={async (authenticatedUser) => {
             setUser(authenticatedUser);
-            setActiveView("chat");
+            setActiveView("campaigns");
             await bootstrapWorkspace(authenticatedUser.tenant_slug);
           }}
         />
@@ -311,6 +488,7 @@ export default function HomePage() {
             activeSlug={activeSlug}
             activeView={activeView}
             unreadNotifications={planSummary?.unread_notifications_count || 0}
+            switchingTenant={switchingTenant}
             threads={threads}
             activeThreadId={activeThreadId}
             collapsed={leftCollapsed}
@@ -324,10 +502,13 @@ export default function HomePage() {
             }}
             onSelectTenant={(slug) => void handleSelectTenant(slug)}
             onNewChat={() => {
+              threadSwitchSeqRef.current += 1;
               setActiveView("chat");
               setActiveThreadId(null);
+              activeThreadIdRef.current = null;
               setMessages([]);
               setDeliverables(null);
+              setLoadingThread(false);
               setHasUnreadDeliverables(false);
               setMobileMenuOpen(false);
             }}
@@ -336,22 +517,30 @@ export default function HomePage() {
               void handleOpenThread(id);
             }}
             onDeleteThread={(id) => void handleDeleteThread(id)}
-            onSwitchView={(v) => {
-              if (v === "users" && user.role !== "group_admin") return;
-              setActiveView(v);
-              setMobileMenuOpen(false);
-              if (v === "settings") {
-                void loadSettings(activeSlug);
-                void loadPlanSummary(activeSlug);
-              }
-              if (v === "campaigns") {
-                void loadPlanSummary(activeSlug);
-              }
-            }}
+            onSwitchView={requestSwitchView}
             onToggleLang={() => setLang((l) => (l === "fr" ? "en" : "fr"))}
             onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
             onLogout={() => void handleLogout()}
           />
+
+          {activeView === "campaigns" && (
+            <CampaignsView
+              lang={lang}
+              activeSlug={activeSlug}
+              planSummary={planSummary}
+              campaignsCache={campaignsPayload}
+              onCampaignsChange={setCampaignsPayload}
+              onPlanSummaryChange={setPlanSummary}
+              consumeFirstSessionCache={consumeFirstSessionCache}
+              leftCollapsed={leftCollapsed}
+              onExpandLeft={() => setLeft(false)}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onOpenWizard={() => setWizardOpen(true)}
+              onReloadPlan={() => loadPlanSummary(activeSlug)}
+              onToast={showToast}
+              onUnauthorized={handleUnauthorized}
+            />
+          )}
 
           {activeView === "chat" && (
             <ChatWorkspace
@@ -360,7 +549,10 @@ export default function HomePage() {
               settings={settings}
               messages={messages}
               deliverables={deliverables}
+              loadingThread={loadingThread}
               isSending={isSending}
+              isGeneratingCampaign={isGeneratingCampaign}
+              finishingCampaign={finishingCampaign}
               leftCollapsed={leftCollapsed}
               rightCollapsed={rightCollapsed}
               hasUnreadDeliverables={hasUnreadDeliverables}
@@ -371,21 +563,6 @@ export default function HomePage() {
               onCloseRight={() => setRight(true)}
               onSendMessage={handleSendMessage}
               onUpdateDeliverables={(del) => setDeliverables(del)}
-              onToast={showToast}
-              onUnauthorized={handleUnauthorized}
-            />
-          )}
-
-          {activeView === "campaigns" && (
-            <CampaignsView
-              lang={lang}
-              activeSlug={activeSlug}
-              planSummary={planSummary}
-              leftCollapsed={leftCollapsed}
-              onExpandLeft={() => setLeft(false)}
-              onOpenMobileMenu={() => setMobileMenuOpen(true)}
-              onOpenWizard={() => setWizardOpen(true)}
-              onReloadPlan={() => loadPlanSummary(activeSlug)}
               onToast={showToast}
               onUnauthorized={handleUnauthorized}
             />
@@ -402,13 +579,16 @@ export default function HomePage() {
               onExpandLeft={() => setLeft(false)}
               onOpenMobileMenu={() => setMobileMenuOpen(true)}
               onOpenWizard={() => setWizardOpen(true)}
+              onDirtyChange={setSettingsDirty}
+              onSettingsUpdated={setSettings}
+              consumeFirstSessionCache={consumeFirstSessionCache}
               onReloadSettings={async () => {
                 await Promise.all([loadSettings(activeSlug), loadPlanSummary(activeSlug)]);
               }}
               onDeliverablesReady={(del) => {
                 setDeliverables(del);
-                setActiveView("chat");
-                setRight(false);
+                setActiveView("campaigns");
+                void loadPlanSummary(activeSlug);
               }}
               onToast={showToast}
               onUnauthorized={handleUnauthorized}
@@ -442,6 +622,36 @@ export default function HomePage() {
         onToast={showToast}
         onUnauthorized={handleUnauthorized}
       />
+
+      {pendingView && (
+        <div className="modal-backdrop" onClick={() => setPendingView(null)}>
+          <div className="modal-card wizard-modal" onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ fontSize: 18 }}>{tr(lang, "unsaved_modal_title")}</h2>
+            <p className="wizard-desc" style={{ marginBottom: 0 }}>{tr(lang, "unsaved_modal_desc")}</p>
+            <div className="wizard-footer">
+              <button
+                type="button"
+                className="btn-outline sm"
+                onClick={() => setPendingView(null)}
+              >
+                {tr(lang, "unsaved_stay")}
+              </button>
+              <button
+                type="button"
+                className="btn-primary sm"
+                onClick={() => {
+                  const target = pendingView;
+                  setPendingView(null);
+                  setSettingsDirty(false);
+                  performSwitchView(target);
+                }}
+              >
+                {tr(lang, "unsaved_leave")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="toast-container">
         {toasts.map((toast) => (

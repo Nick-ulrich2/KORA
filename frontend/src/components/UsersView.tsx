@@ -42,6 +42,11 @@ export function UsersView({
   const [tenantSlug, setTenantSlug] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formErr, setFormErr] = useState("");
+  const [resetTarget, setResetTarget] = useState<{ id: string; email: string } | null>(null);
+  const [resetPwValue, setResetPwValue] = useState("");
+  const [resetPwErr, setResetPwErr] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; email: string } | null>(null);
+  const [modalBusy, setModalBusy] = useState(false);
 
   const existingEmails = new Set((data?.users || []).map((u) => u.email.toLowerCase()));
   const cleanName = fullName.trim();
@@ -131,37 +136,47 @@ export function UsersView({
     }
   };
 
-  const handleResetPw = async (userId: string) => {
-    const nextPw = window.prompt(tr(lang, "prompt_new_password"));
-    if (nextPw === null) return;
-    if (nextPw.length < 8) {
-      onToast(tr(lang, "password_too_short"), true);
+  const handleConfirmResetPw = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!resetTarget) return;
+    if (resetPwValue.length < 8) {
+      setResetPwErr(tr(lang, "password_too_short"));
       return;
     }
+    setModalBusy(true);
+    setResetPwErr("");
     try {
       await apiFetch(
-        `/api/v1/admin/users/${userId}/password`,
+        `/api/v1/admin/users/${resetTarget.id}/password`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ new_password: nextPw }),
+          body: JSON.stringify({ new_password: resetPwValue }),
         },
         onUnauthorized
       );
+      setResetTarget(null);
+      setResetPwValue("");
       onToast(tr(lang, "toast_password_reset"));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : "Erreur", true);
+      setResetPwErr(err instanceof Error ? err.message : "Erreur");
+    } finally {
+      setModalBusy(false);
     }
   };
 
-  const handleDelete = async (userId: string) => {
-    if (!window.confirm(tr(lang, "confirm_delete_user"))) return;
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setModalBusy(true);
     try {
-      await apiFetch(`/api/v1/admin/users/${userId}`, { method: "DELETE" }, onUnauthorized);
+      await apiFetch(`/api/v1/admin/users/${deleteTarget.id}`, { method: "DELETE" }, onUnauthorized);
+      setDeleteTarget(null);
       onToast(tr(lang, "toast_user_deleted"));
       await loadUsers();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Erreur", true);
+    } finally {
+      setModalBusy(false);
     }
   };
 
@@ -385,7 +400,11 @@ export function UsersView({
                             <button
                               type="button"
                               className="btn-outline xs"
-                              onClick={() => handleResetPw(usr.id)}
+                              onClick={() => {
+                                setResetTarget({ id: usr.id, email: usr.email });
+                                setResetPwValue("");
+                                setResetPwErr("");
+                              }}
                             >
                               {tr(lang, "action_reset_pw")}
                             </button>
@@ -402,7 +421,7 @@ export function UsersView({
                               type="button"
                               className="btn-danger-ghost"
                               disabled={isSelf}
-                              onClick={() => handleDelete(usr.id)}
+                              onClick={() => setDeleteTarget({ id: usr.id, email: usr.email })}
                             >
                               {tr(lang, "action_delete")}
                             </button>
@@ -417,6 +436,68 @@ export function UsersView({
           </div>
         </div>
       </div>
+
+      {resetTarget && (
+        <div className="modal-backdrop" onClick={() => setResetTarget(null)}>
+          <div className="modal-card wizard-modal" onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ fontSize: 18 }}>{tr(lang, "modal_reset_pw_title")}</h2>
+            <p className="wizard-desc" style={{ marginBottom: 6 }}>
+              {`${tr(lang, "modal_reset_pw_desc")} (${resetTarget.email})`}
+            </p>
+            <form onSubmit={handleConfirmResetPw}>
+              <div className="field">
+                <label htmlFor="reset-pw-modal-input">{tr(lang, "user_password")}</label>
+                <input
+                  id="reset-pw-modal-input"
+                  type="password"
+                  minLength={8}
+                  value={resetPwValue}
+                  onChange={(e) => setResetPwValue(e.target.value)}
+                  placeholder="••••••••"
+                  autoFocus
+                />
+                {resetPwErr && <span className="field-hint-err" role="alert">{resetPwErr}</span>}
+              </div>
+              <div className="wizard-footer" style={{ paddingTop: 10 }}>
+                <button type="button" className="btn-outline sm" onClick={() => setResetTarget(null)}>
+                  {tr(lang, "close")}
+                </button>
+                <button
+                  type="submit"
+                  className={`btn-primary sm ${modalBusy ? "is-busy" : ""}`}
+                  disabled={modalBusy}
+                >
+                  {tr(lang, "modal_reset_pw_confirm")}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
+          <div className="modal-card wizard-modal" onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ fontSize: 18 }}>{tr(lang, "modal_delete_user_title")}</h2>
+            <p className="wizard-desc" style={{ marginBottom: 0 }}>
+              {`${tr(lang, "confirm_delete_user")} (${deleteTarget.email})`}
+            </p>
+            <div className="wizard-footer">
+              <button type="button" className="btn-outline sm" onClick={() => setDeleteTarget(null)}>
+                {tr(lang, "close")}
+              </button>
+              <button
+                type="button"
+                className={`btn-primary sm ${modalBusy ? "is-busy" : ""}`}
+                disabled={modalBusy}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {tr(lang, "modal_delete_user_confirm")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

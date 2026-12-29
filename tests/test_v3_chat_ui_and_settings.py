@@ -1031,6 +1031,86 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertEqual(uploads[0]["filename"], "nouveau_lot.csv")
         self.assertEqual(uploads[0]["source_kind"], "manual_csv")
 
+    def test_v2_categories_instant_and_thread_user_isolation(self) -> None:
+        from app.services.churn_service import train_tenant_churn
+
+        train_tenant_churn(
+            self.db_url,
+            "plateforme-bet-1",
+            dataset_path=self.csv_path,
+            models_dir=self.models_dir,
+        )
+
+        admin_login = self._login("admin@kora.com", "admin123456789")
+        mgr_login = self._login("manager@bet-platform-1.local", "BetPlat1#2026")
+        admin_h = {"Authorization": f"Bearer {admin_login['access_token']}"}
+        mgr_h = {"Authorization": f"Bearer {mgr_login['access_token']}"}
+
+        # 1. Question exacte de la capture utilisateur -> répond immédiatement avec les 4 personas V2
+        r_cat = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "classe le joueurs en fonction de leurs categories", "language": "fr"},
+            headers=admin_h,
+        )
+        self.assertEqual(r_cat.status_code, 200, r_cat.text)
+        body = r_cat.json()
+        self.assertEqual(body["intent"], "analytics")
+        self.assertIn("VIP", body["message"]["content"])
+        self.assertTrue(body["message"]["metrics"])
+        self.assertTrue(body["message"]["rows"])
+        self.assertTrue(body["thread"]["id"])
+        admin_thread_id = body["thread_id"]
+
+        # 2. Isolation stricte par user_id : le manager ne voit/lit/supprime pas le fil de l'admin
+        r_list_mgr = self.client.get(
+            "/api/v1/workspace/plateforme-bet-1/chat/threads",
+            headers=mgr_h,
+        )
+        self.assertEqual(r_list_mgr.status_code, 200)
+        self.assertNotIn(admin_thread_id, [t["id"] for t in r_list_mgr.json()["threads"]])
+
+        r_detail_mgr = self.client.get(
+            f"/api/v1/workspace/plateforme-bet-1/chat/threads/{admin_thread_id}",
+            headers=mgr_h,
+        )
+        self.assertEqual(r_detail_mgr.status_code, 404)
+
+        r_del_mgr = self.client.delete(
+            f"/api/v1/workspace/plateforme-bet-1/chat/threads/{admin_thread_id}",
+            headers=mgr_h,
+        )
+        self.assertEqual(r_del_mgr.status_code, 404)
+
+        # 3. Bootstrap unique renvoie settings, plan, threads (filtrés user_id) et campaigns
+        r_boot = self.client.get(
+            "/api/v1/workspace/plateforme-bet-1/bootstrap",
+            headers=admin_h,
+        )
+        self.assertEqual(r_boot.status_code, 200, r_boot.text)
+        boot_json = r_boot.json()
+        for key in ("settings", "plan", "threads", "campaigns"):
+            self.assertIn(key, boot_json)
+        self.assertIn(admin_thread_id, [t["id"] for t in boot_json["threads"]])
+
+        # 4. quick-prepare : génère puis sert en cache au 2e appel (use_cached=True)
+        r_fresh = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/campaigns/quick-prepare",
+            json={"language": "fr", "use_cached": False},
+            headers=admin_h,
+        )
+        self.assertEqual(r_fresh.status_code, 200, r_fresh.text)
+        self.assertFalse(r_fresh.json()["cached"])
+        fresh_id = r_fresh.json()["campaign_id"]
+
+        r_cached = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/campaigns/quick-prepare",
+            json={"language": "fr", "use_cached": True},
+            headers=admin_h,
+        )
+        self.assertEqual(r_cached.status_code, 200, r_cached.text)
+        self.assertTrue(r_cached.json()["cached"])
+        self.assertEqual(r_cached.json()["campaign_id"], fresh_id)
+
 
 if __name__ == "__main__":
     unittest.main()

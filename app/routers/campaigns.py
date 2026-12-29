@@ -20,14 +20,21 @@ import zipfile
 from typing import Any, Literal
 
 from fastapi import APIRouter, Cookie, Header, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.agent.contracts import AgentRunRequest
+from app.agent.supervisor import run_autonomous_agent_cycle
 from app.ai.schemas import CampaignGenerateRequest, CampaignSmsUpdateRequest
 from app.core.state_backend import DistributedRateLimiter
 from app.routers.deps import AUTH_COOKIE_NAME, AppRuntime
 from app.services.collector_service import CollectorError
-from app.services.plan_service import list_campaigns_with_feedback, record_campaign_feedback
+from app.services.plan_service import (
+    get_cached_ready_campaign,
+    list_campaigns_with_feedback,
+    record_campaign_feedback,
+)
 from app.services.strategy_service import (
     generate_tenant_campaign,
     get_campaign_export_path,
@@ -39,6 +46,11 @@ from app.services.strategy_service import (
 class CampaignFeedbackPayload(BaseModel):
     launch_status: Literal["launched", "not_launched"]
     not_launched_reason: str = Field(default="", max_length=600)
+
+
+class QuickPrepareCampaignPayload(BaseModel):
+    language: Literal["fr", "en"] = "fr"
+    use_cached: bool = True
 
 
 def build_campaigns_router(app_runtime: AppRuntime) -> APIRouter:
@@ -77,6 +89,90 @@ def build_campaigns_router(app_runtime: AppRuntime) -> APIRouter:
             scraper=app_runtime.scraper_override,
             settings=app_runtime.settings,
         )
+
+    @router.post("/api/v1/workspace/{slug}/campaigns/quick-prepare")
+    async def workspace_campaign_quick_prepare(
+        slug: str,
+        payload: QuickPrepareCampaignPayload,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ) -> dict[str, Any]:
+        """Retourne instantanément la campagne en cache (1er clic) ou en génère une nouvelle."""
+        import uuid
+
+        platform_slug, _token_data, _connected_user = app_runtime.authorize_workspace(slug, authorization, cookie_token)
+        if payload.use_cached:
+            cached = await run_in_threadpool(
+                get_cached_ready_campaign,
+                app_runtime.active_db_url,
+                platform_slug,
+                app_runtime.exports_dir_override,
+                24,
+            )
+            if cached is not None:
+                return cached
+
+        def _generate_fresh() -> dict[str, Any]:
+            req = AgentRunRequest(
+                trigger_source="api",
+                language=payload.language,
+                risk_scope="at_risk",
+                target_persona="ALL",
+                dry_run=True,
+                idempotency_key=f"quick_{uuid.uuid4().hex[:14]}",
+                max_qa_retries=0,
+                refresh_sports=False,
+                use_vision_qa=False,
+            )
+            run_result = run_autonomous_agent_cycle(
+                db_target=app_runtime.active_db_url,
+                tenant_slug=platform_slug,
+                req=req,
+                settings=app_runtime.settings,
+                scraper_override=app_runtime.scraper_override,
+                dataset_path_override=app_runtime.dataset_path_override,
+                models_dir_override=app_runtime.models_dir_override,
+                strategy_generator_override=app_runtime.strategy_generator_override,
+                exports_root=app_runtime.exports_dir_override,
+            )
+            if not run_result.campaign_id:
+                raise CollectorError(
+                    run_result.error_message or "Échec de génération de la campagne.",
+                    status_code=500,
+                )
+            fresh = list_campaigns_with_feedback(app_runtime.active_db_url, platform_slug, limit=10)
+            match_item = next(
+                (c for c in fresh.get("campaigns") or [] if c.get("campaign_id") == run_result.campaign_id),
+                None,
+            )
+            base_url = f"/api/v1/workspace/{platform_slug}/campaigns/{run_result.campaign_id}"
+            d_obj = run_result.deliverables
+            deliverables = {
+                "campaign_id": run_result.campaign_id,
+                "title": (match_item or {}).get("title") or (d_obj.title if d_obj else ""),
+                "target_segment": (match_item or {}).get("target_segment") or "",
+                "sms_text": (match_item or {}).get("sms_text") or (d_obj.sms_text if d_obj else ""),
+                "model_used": (match_item or {}).get("model_used") or "",
+                "exported_targets_count": int(
+                    (match_item or {}).get("exported_targets_count")
+                    or (d_obj.exported_targets_count if d_obj else 0)
+                ),
+                "poster_url": f"{base_url}/poster",
+                "pdf_url": f"{base_url}/pdf",
+                "excel_url": f"{base_url}/excel",
+                "pack_zip_url": f"{base_url}/pack.zip",
+                "created_at_utc": (match_item or {}).get("created_at_utc") or "",
+            }
+            qa_score = run_result.qa_verdict.score if run_result.qa_verdict else None
+            return {
+                "cached": False,
+                "campaign_id": run_result.campaign_id,
+                "deliverables": deliverables,
+                "campaign_item": match_item or {**deliverables, "launch_status": "proposed", "not_launched_reason": None},
+                "qa_score": qa_score,
+            }
+
+        return await run_in_threadpool(_generate_fresh)
 
     @router.get("/api/v1/workspace/{slug}/campaigns")
     def workspace_campaigns_list(

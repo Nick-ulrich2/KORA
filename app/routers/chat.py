@@ -23,10 +23,11 @@ class ChatMessageRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=1500)
     thread_id: str | None = Field(default=None, max_length=80)
     language: Literal["fr", "en"] = "fr"
+    use_cached_campaign: bool = False
 
 
 def build_chat_router(runtime: AppRuntime) -> APIRouter:
-    """Construit les routes `/api/v1/workspace/{slug}/chat/*` isolées par plateforme."""
+    """Construit les routes `/api/v1/workspace/{slug}/chat/*` isolées par plateforme et utilisateur."""
     router = APIRouter(tags=["Chat Kora V3"])
 
     @router.get("/api/v1/workspace/{slug}/chat/threads")
@@ -36,8 +37,15 @@ def build_chat_router(runtime: AppRuntime) -> APIRouter:
         authorization: str | None = Header(default=None),
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
     ):
-        clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
-        return {"threads": list_chat_threads(runtime.active_db_url, clean_slug, limit=limit)}
+        clean_slug, _, connected_user = runtime.authorize_workspace(slug, authorization, cookie_token)
+        return {
+            "threads": list_chat_threads(
+                runtime.active_db_url,
+                clean_slug,
+                limit=limit,
+                user_id=connected_user.id,
+            )
+        }
 
     @router.get("/api/v1/workspace/{slug}/chat/threads/{thread_id}")
     def chat_thread_detail(
@@ -46,8 +54,13 @@ def build_chat_router(runtime: AppRuntime) -> APIRouter:
         authorization: str | None = Header(default=None),
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
     ):
-        clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
-        return get_chat_thread_detail(runtime.active_db_url, clean_slug, thread_id)
+        clean_slug, _, connected_user = runtime.authorize_workspace(slug, authorization, cookie_token)
+        return get_chat_thread_detail(
+            runtime.active_db_url,
+            clean_slug,
+            thread_id,
+            user_id=connected_user.id,
+        )
 
     @router.delete("/api/v1/workspace/{slug}/chat/threads/{thread_id}")
     def chat_thread_delete(
@@ -56,8 +69,13 @@ def build_chat_router(runtime: AppRuntime) -> APIRouter:
         authorization: str | None = Header(default=None),
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
     ):
-        clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
-        return delete_chat_thread(runtime.active_db_url, clean_slug, thread_id)
+        clean_slug, _, connected_user = runtime.authorize_workspace(slug, authorization, cookie_token)
+        return delete_chat_thread(
+            runtime.active_db_url,
+            clean_slug,
+            thread_id,
+            user_id=connected_user.id,
+        )
 
     @router.post("/api/v1/workspace/{slug}/chat/message")
     async def chat_send_message(
@@ -81,6 +99,7 @@ def build_chat_router(runtime: AppRuntime) -> APIRouter:
             models_dir_override=runtime.models_dir_override,
             strategy_generator_override=runtime.strategy_generator_override,
             exports_root=runtime.exports_dir_override,
+            use_cached_campaign=payload.use_cached_campaign,
         )
 
     return router

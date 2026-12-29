@@ -67,6 +67,7 @@ export function CampaignPlanWizard({
   onUnauthorized: () => void;
 }) {
   const [step, setStep] = useState<number>(1);
+  const [returnToRecap, setReturnToRecap] = useState(false);
   const [generalObjective, setGeneralObjective] = useState("");
   const [specificObjectives, setSpecificObjectives] = useState("");
   const [goalTarget, setGoalTarget] = useState("");
@@ -82,6 +83,7 @@ export function CampaignPlanWizard({
   useEffect(() => {
     if (!open) return;
     setStep(1);
+    setReturnToRecap(false);
     setStepError("");
     setGeneralObjective(initialPlan?.general_objective || "");
     setSpecificObjectives(initialPlan?.specific_objectives || "");
@@ -163,6 +165,11 @@ export function CampaignPlanWizard({
         setRecipients((prev) => [...prev, clean]);
       }
       setEmailInput("");
+    }
+    if (returnToRecap) {
+      setReturnToRecap(false);
+      setStep(6);
+      return;
     }
     setStep((s) => Math.min(6, s + 1));
   };
@@ -412,8 +419,8 @@ export function CampaignPlanWizard({
               </div>
               <div className="chips-list" style={{ marginTop: 12 }}>
                 {recipients.length === 0 ? (
-                  <span style={{ fontSize: 12.5, color: "var(--subtle)" }}>
-                    {tr(lang, "no_recipients")}
+                  <span className="field-hint-err" style={{ marginTop: 0 }}>
+                    {tr(lang, "wiz_no_email_warn")}
                   </span>
                 ) : (
                   recipients.map((addr) => (
@@ -443,7 +450,7 @@ export function CampaignPlanWizard({
                     <div className="wizard-recap-k">{tr(lang, "wiz_recap_general")}</div>
                     <div className="wizard-recap-v">{generalObjective}</div>
                   </div>
-                  <button type="button" className="link-btn" onClick={() => setStep(1)}>
+                  <button type="button" className="link-btn" onClick={() => { setReturnToRecap(true); setStep(1); }}>
                     {tr(lang, "wiz_edit")}
                   </button>
                 </div>
@@ -452,7 +459,7 @@ export function CampaignPlanWizard({
                     <div className="wizard-recap-k">{tr(lang, "wiz_recap_specific")}</div>
                     <div className="wizard-recap-v">{specificObjectives}</div>
                   </div>
-                  <button type="button" className="link-btn" onClick={() => setStep(2)}>
+                  <button type="button" className="link-btn" onClick={() => { setReturnToRecap(true); setStep(2); }}>
                     {tr(lang, "wiz_edit")}
                   </button>
                 </div>
@@ -461,7 +468,7 @@ export function CampaignPlanWizard({
                     <div className="wizard-recap-k">{tr(lang, "wiz_recap_goal")}</div>
                     <div className="wizard-recap-v">{goalTarget}</div>
                   </div>
-                  <button type="button" className="link-btn" onClick={() => setStep(3)}>
+                  <button type="button" className="link-btn" onClick={() => { setReturnToRecap(true); setStep(3); }}>
                     {tr(lang, "wiz_edit")}
                   </button>
                 </div>
@@ -472,7 +479,7 @@ export function CampaignPlanWizard({
                       {`${durationDays} ${tr(lang, "wiz_days_unit")} · ${freqLabel} (${day} ${time})`}
                     </div>
                   </div>
-                  <button type="button" className="link-btn" onClick={() => setStep(4)}>
+                  <button type="button" className="link-btn" onClick={() => { setReturnToRecap(true); setStep(4); }}>
                     {tr(lang, "wiz_edit")}
                   </button>
                 </div>
@@ -483,7 +490,7 @@ export function CampaignPlanWizard({
                       {recipients.length > 0 ? recipients.join(", ") : tr(lang, "no_recipients")}
                     </div>
                   </div>
-                  <button type="button" className="link-btn" onClick={() => setStep(5)}>
+                  <button type="button" className="link-btn" onClick={() => { setReturnToRecap(true); setStep(5); }}>
                     {tr(lang, "wiz_edit")}
                   </button>
                 </div>
@@ -511,7 +518,7 @@ export function CampaignPlanWizard({
               className="btn-primary sm"
               onClick={validateAndNext}
             >
-              <span>{tr(lang, "wiz_next")}</span>
+              <span>{returnToRecap ? tr(lang, "wiz_return_recap") : tr(lang, "wiz_next")}</span>
               <ArrowRight size={14} />
             </button>
           ) : (

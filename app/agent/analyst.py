@@ -443,6 +443,140 @@ def execute_readonly_query(
     return scoped_select, result_rows
 
 
+def _is_v2_categories_question(question: str) -> bool:
+    """Détecte une demande de classement des joueurs selon les catégories/personas ML de la V2."""
+    low = (question or "").strip().lower()
+    if not low:
+        return False
+    # Exclure les requêtes ciblant explicitement un match, un sport précis, une région ou un mode de paiement.
+    if re.search(r"\b(match|cote|odd|score|direct|live|moyen de paiement|payment|région|region|ville)\b", low):
+        return False
+    if re.search(r"\b(classe|classer|classement|catégor|categor|segment|personas?|répart|repart|groupe|type de joueur|types de joueurs)\b", low):
+        if re.search(r"\b(joueur|joueurs|parieur|parieurs|client|clients|player|players|utilisateur|user|profil|profile|v2|base|dataset|tous)\b", low):
+            return True
+    return False
+
+
+def _answer_v2_player_categories(
+    db_target: str | Path,
+    tenant_id: str,
+    tenant_name: str,
+    language: str,
+) -> dict[str, Any]:
+    """Classe les joueurs selon les 4 catégories ML V2 (personas K-Means + risque churn)."""
+    is_en = language == "en"
+    sql_personas = (
+        "SELECT persona AS categorie, "
+        "COUNT(*) AS joueurs, "
+        "ROUND(AVG(COALESCE(churn_risk_pct, 0)), 1) AS risque_moyen_pct, "
+        "SUM(CASE WHEN risk_level = 'Critique' THEN 1 ELSE 0 END) AS critique, "
+        "SUM(CASE WHEN risk_level = 'Modéré' THEN 1 ELSE 0 END) AS modere, "
+        "SUM(CASE WHEN risk_level = 'Faible' THEN 1 ELSE 0 END) AS faible, "
+        "SUM(CASE WHEN responsible_gambling_flag = 1 THEN 1 ELSE 0 END) AS proteges_rg, "
+        "ROUND(AVG(COALESCE(total_stake_usd, 0)), 2) AS mise_moy_usd "
+        "FROM churn_scores "
+        "GROUP BY persona "
+        "ORDER BY joueurs DESC LIMIT 10"
+    )
+    scoped, rows = execute_readonly_query(db_target, tenant_id, sql_personas)
+    used_churn_model = len(rows) > 0
+
+    if not used_churn_model:
+        sql_profiles = (
+            "SELECT COALESCE(betting_profile, 'Non classé') AS categorie, "
+            "COUNT(*) AS joueurs, "
+            "SUM(CASE WHEN responsible_gambling_flag = 1 THEN 1 ELSE 0 END) AS proteges_rg, "
+            "ROUND(AVG(COALESCE(total_stake_usd, 0)), 2) AS mise_moy_usd "
+            "FROM players "
+            "GROUP BY betting_profile "
+            "ORDER BY joueurs DESC LIMIT 10"
+        )
+        scoped, rows = execute_readonly_query(db_target, tenant_id, sql_profiles)
+
+    total_players = sum(_safe_int(r.get("joueurs")) for r in rows)
+    total_rg = sum(_safe_int(r.get("proteges_rg")) for r in rows)
+    total_crit = sum(_safe_int(r.get("critique")) for r in rows)
+
+    if not rows:
+        text = (
+            f"No player data available yet for {tenant_name}. Import a CSV file in Settings first."
+            if is_en
+            else f"Aucune donnée joueur n'est encore chargée pour {tenant_name}. Importe d'abord un fichier CSV dans Réglages."
+        )
+        cards = [KpiCard(label="Players" if is_en else "Joueurs", value="0").model_dump()]
+        return {"answer_text": text, "kpi_cards": cards, "sql_executed": scoped, "rows": []}
+
+    lines: list[str] = []
+    if used_churn_model:
+        intro = (
+            f"Here is the V2 ML player classification (K-Means personas & churn risk) for **{tenant_name}** ({total_players:,} players):".replace(",", " ")
+            if is_en
+            else f"Voici le classement des joueurs de **{tenant_name}** selon les catégories du modèle V2 (K-Means & risque de churn, {total_players:,} joueurs) :".replace(",", " ")
+        )
+        for r in rows:
+            cat = str(r.get("categorie") or "Autre")
+            cnt = _safe_int(r.get("joueurs"))
+            pct = round((cnt / total_players) * 100.0, 1) if total_players else 0.0
+            risk = float(r.get("risque_moyen_pct") or 0.0)
+            crit = _safe_int(r.get("critique"))
+            rg = _safe_int(r.get("proteges_rg"))
+            stake = float(r.get("mise_moy_usd") or 0.0)
+            if is_en:
+                lines.append(
+                    f"- **{cat}** : {cnt:,} players ({pct}%) · avg risk {risk:.1f}% · {crit} critical · {rg} RG excluded · avg stake ${stake:,.2f}".replace(",", " ")
+                )
+            else:
+                lines.append(
+                    f"- **{cat}** : {cnt:,} joueurs ({pct}%) · risque moyen {risk:.1f}% · {crit} critiques · {rg} exclus RG · mise moy. {stake:,.2f} $".replace(",", " ")
+                )
+    else:
+        intro = (
+            f"Here is the player breakdown by betting profile for **{tenant_name}** ({total_players:,} players; run the churn model to unlock the 4 V2 K-Means personas):".replace(",", " ")
+            if is_en
+            else f"Voici la répartition par profil de pari sur **{tenant_name}** ({total_players:,} joueurs). Le modèle Churn V2 n'est pas encore entraîné, donc les 4 personas K-Means arriveront dès son exécution :".replace(",", " ")
+        )
+        for r in rows:
+            cat = str(r.get("categorie") or "Non classé")
+            cnt = _safe_int(r.get("joueurs"))
+            pct = round((cnt / total_players) * 100.0, 1) if total_players else 0.0
+            rg = _safe_int(r.get("proteges_rg"))
+            stake = float(r.get("mise_moy_usd") or 0.0)
+            if is_en:
+                lines.append(f"- **{cat}** : {cnt:,} players ({pct}%) · {rg} RG excluded · avg stake ${stake:,.2f}".replace(",", " "))
+            else:
+                lines.append(f"- **{cat}** : {cnt:,} joueurs ({pct}%) · {rg} exclus RG · mise moy. {stake:,.2f} $".replace(",", " "))
+
+    text = f"{intro}\n\n" + "\n".join(lines)
+    top_cat = str(rows[0].get("categorie") or "—")
+    top_cnt = _safe_int(rows[0].get("joueurs"))
+    cards = [
+        KpiCard(
+            label="Total Players" if is_en else "Joueurs classés",
+            value=f"{total_players:,}".replace(",", " "),
+            sub=f"{len(rows)} {'categories' if is_en else 'catégories'}",
+        ).model_dump(),
+        KpiCard(
+            label="Top Category" if is_en else "Catégorie principale",
+            value=f"{top_cnt:,}".replace(",", " "),
+            sub=top_cat[:28],
+        ).model_dump(),
+        (
+            KpiCard(
+                label="Critical Churn" if is_en else "Risque critique",
+                value=str(total_crit),
+                sub=f"{total_rg} RG",
+            ).model_dump()
+            if used_churn_model
+            else KpiCard(
+                label="RG Protected" if is_en else "Exclus RG",
+                value=str(total_rg),
+                sub=f"/{total_players}",
+            ).model_dump()
+        ),
+    ]
+    return {"answer_text": text, "kpi_cards": cards, "sql_executed": scoped, "rows": rows}
+
+
 def _deterministic_sql_fallback(
     db_target: str | Path,
     tenant_id: str,
@@ -453,6 +587,9 @@ def _deterministic_sql_fallback(
     """Répond avec de vrais chiffres SQL si Gemini est indisponible ou hors-ligne."""
     q_low = (question or "").lower()
     is_en = language == "en"
+
+    if _is_v2_categories_question(question):
+        return _answer_v2_player_categories(db_target, tenant_id, tenant_name, language)
 
     if any(w in q_low for w in ("match", "cote", "odd", "direct", "live", "fixture", "arsenal", "liverpool")):
         sql = (
@@ -646,6 +783,10 @@ def answer_open_question(
 
     # Garantit que la table player_profiles est chargée si un dataset existe.
     sync_tenant_player_profiles(db_target, clean_slug, dataset_path=dataset_path_override)
+
+    # Chemin rapide déterministe pour le classement V2 des joueurs (4 personas K-Means + risque churn).
+    if _is_v2_categories_question(question):
+        return _answer_v2_player_categories(db_target, tenant_id, tenant_name, language)
 
     effective_llm = llm_fn or generate_structured_output
     use_live_llm = llm_fn is not None or bool(active_settings.gemini_api_key)

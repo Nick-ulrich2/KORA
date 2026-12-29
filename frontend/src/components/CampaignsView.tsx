@@ -5,11 +5,14 @@ import {
   Bell,
   CalendarClock,
   Check,
+  Copy,
   Download,
+  Mail,
   Menu,
   MessageSquareWarning,
   PanelLeft,
   RefreshCw,
+  Sparkles,
   X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
@@ -18,10 +21,12 @@ import type {
   CampaignLaunchStatus,
   CampaignListItem,
   CampaignListPayload,
+  Deliverables,
   Lang,
   PlanSummaryPayload,
+  QuickPreparePayload,
 } from "@/lib/types";
-import { PosterFlipLightbox, useElasticOverscroll } from "@/lib/ux";
+import { CampaignProgressBar, PosterFlipLightbox, useElasticOverscroll } from "@/lib/ux";
 
 const QUICK_REASONS_FR = [
   "Le match choisi ne parle pas à nos joueurs locaux.",
@@ -40,6 +45,10 @@ export function CampaignsView({
   lang,
   activeSlug,
   planSummary,
+  campaignsCache,
+  onCampaignsChange,
+  onPlanSummaryChange,
+  consumeFirstSessionCache,
   leftCollapsed,
   onExpandLeft,
   onOpenMobileMenu,
@@ -51,6 +60,10 @@ export function CampaignsView({
   lang: Lang;
   activeSlug: string;
   planSummary: PlanSummaryPayload | null;
+  campaignsCache: CampaignListPayload | null;
+  onCampaignsChange: (next: CampaignListPayload) => void;
+  onPlanSummaryChange: (next: PlanSummaryPayload) => void;
+  consumeFirstSessionCache: (slug: string) => boolean;
   leftCollapsed: boolean;
   onExpandLeft: () => void;
   onOpenMobileMenu: () => void;
@@ -60,11 +73,19 @@ export function CampaignsView({
   onUnauthorized: () => void;
 }) {
   const scrollRef = useElasticOverscroll<HTMLElement>();
-  const [payload, setPayload] = useState<CampaignListPayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!campaignsCache);
   const [filter, setFilter] = useState<"all" | CampaignLaunchStatus>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [evaluating, setEvaluating] = useState(false);
+
+  const [preparing, setPreparing] = useState(false);
+  const [showProgress, setShowProgress] = useState(false);
+  const [finishingProgress, setFinishingProgress] = useState(false);
+  const [readyPack, setReadyPack] = useState<{
+    cached: boolean;
+    deliverables: Deliverables;
+  } | null>(null);
+  const [sendingPackMail, setSendingPackMail] = useState(false);
 
   const [reasonTarget, setReasonTarget] = useState<CampaignListItem | null>(null);
   const [reasonText, setReasonText] = useState("");
@@ -73,29 +94,136 @@ export function CampaignsView({
   const [lightboxSrc, setLightboxSrc] = useState("");
   const [lightboxOrigin, setLightboxOrigin] = useState<DOMRect | null>(null);
 
-  const loadCampaigns = useCallback(async () => {
-    if (!activeSlug) return;
-    setLoading(true);
+  const payload = campaignsCache;
+
+  const loadCampaigns = useCallback(
+    async (silent = false) => {
+      if (!activeSlug) return;
+      if (!silent) setLoading(true);
+      try {
+        const res = await apiFetch<CampaignListPayload>(
+          `/api/v1/workspace/${activeSlug}/campaigns?limit=50`,
+          {},
+          onUnauthorized
+        );
+        onCampaignsChange(res);
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : "Erreur", true);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [activeSlug, onCampaignsChange, onToast, onUnauthorized]
+  );
+
+  useEffect(() => {
+    void loadCampaigns(Boolean(campaignsCache));
+  }, [activeSlug]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const recalcCounts = (list: CampaignListItem[]) => {
+    const c = { proposed: 0, launched: 0, not_launched: 0 };
+    for (const it of list) {
+      if (it.launch_status === "launched") c.launched += 1;
+      else if (it.launch_status === "not_launched") c.not_launched += 1;
+      else c.proposed += 1;
+    }
+    return c;
+  };
+
+  const handlePrepareNow = async () => {
+    if (preparing || !activeSlug) return;
+    const useCached = consumeFirstSessionCache(activeSlug);
+    setPreparing(true);
+    if (!useCached) {
+      setShowProgress(true);
+      setFinishingProgress(false);
+    }
     try {
-      const res = await apiFetch<CampaignListPayload>(
-        `/api/v1/workspace/${activeSlug}/campaigns?limit=50`,
-        {},
+      const res = await apiFetch<QuickPreparePayload>(
+        `/api/v1/workspace/${activeSlug}/campaigns/quick-prepare`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ language: lang, use_cached: useCached }),
+        },
         onUnauthorized
       );
-      setPayload(res);
+      if (!useCached) {
+        setFinishingProgress(true);
+        window.setTimeout(() => {
+          setShowProgress(false);
+          setFinishingProgress(false);
+        }, 420);
+      }
+      setReadyPack({ cached: res.cached, deliverables: res.deliverables });
+      if (res.campaign_item) {
+        const currentItems = payload?.campaigns || [];
+        const updatedList = [
+          res.campaign_item,
+          ...currentItems.filter((it) => it.campaign_id !== res.campaign_id),
+        ];
+        onCampaignsChange({
+          tenant_slug: activeSlug,
+          brand_name: payload?.brand_name || activeSlug,
+          counts: recalcCounts(updatedList),
+          campaigns: updatedList,
+        });
+      }
+      onToast(
+        res.cached
+          ? tr(lang, "toast_cached_campaign_ready")
+          : tr(lang, "toast_fresh_campaign_ready")
+      );
+    } catch (err) {
+      setShowProgress(false);
+      setFinishingProgress(false);
+      onToast(err instanceof Error ? err.message : "Erreur", true);
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  const handleSendReadyPackEmail = async () => {
+    if (!readyPack) return;
+    setSendingPackMail(true);
+    try {
+      const res = await apiFetch<{ message?: string }>(
+        `/api/v1/workspace/${activeSlug}/email-schedules/send-now`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ campaign_id: readyPack.deliverables.campaign_id }),
+        },
+        onUnauthorized
+      );
+      onToast(res.message || tr(lang, "toast_email_sent"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Erreur", true);
     } finally {
-      setLoading(false);
+      setSendingPackMail(false);
     }
-  }, [activeSlug, onToast, onUnauthorized]);
+  };
 
-  useEffect(() => {
-    void loadCampaigns();
-  }, [loadCampaigns]);
+  const handleCopySmsText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text || "");
+      onToast(tr(lang, "toast_sms_copied"));
+    } catch {
+      onToast("Copie impossible", true);
+    }
+  };
 
   const handleMarkLaunched = async (campaignId: string) => {
     setBusyId(campaignId);
+    const prevPayload = payload;
+    if (payload) {
+      const nextList = payload.campaigns.map((c) =>
+        c.campaign_id === campaignId
+          ? { ...c, launch_status: "launched" as CampaignLaunchStatus, not_launched_reason: null }
+          : c
+      );
+      onCampaignsChange({ ...payload, campaigns: nextList, counts: recalcCounts(nextList) });
+    }
     try {
       await apiFetch(
         `/api/v1/workspace/${activeSlug}/campaigns/${campaignId}/feedback`,
@@ -107,8 +235,9 @@ export function CampaignsView({
         onUnauthorized
       );
       onToast(tr(lang, "toast_marked_launched"));
-      await Promise.all([loadCampaigns(), onReloadPlan()]);
+      void onReloadPlan();
     } catch (err) {
+      if (prevPayload) onCampaignsChange(prevPayload);
       onToast(err instanceof Error ? err.message : "Erreur", true);
     } finally {
       setBusyId(null);
@@ -123,11 +252,21 @@ export function CampaignsView({
       setReasonErr(tr(lang, "reason_min_err"));
       return;
     }
-    setBusyId(reasonTarget.campaign_id);
+    const targetId = reasonTarget.campaign_id;
+    const prevPayload = payload;
+    setBusyId(targetId);
     setReasonErr("");
+    if (payload) {
+      const nextList = payload.campaigns.map((c) =>
+        c.campaign_id === targetId
+          ? { ...c, launch_status: "not_launched" as CampaignLaunchStatus, not_launched_reason: clean }
+          : c
+      );
+      onCampaignsChange({ ...payload, campaigns: nextList, counts: recalcCounts(nextList) });
+    }
     try {
       await apiFetch(
-        `/api/v1/workspace/${activeSlug}/campaigns/${reasonTarget.campaign_id}/feedback`,
+        `/api/v1/workspace/${activeSlug}/campaigns/${targetId}/feedback`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -141,8 +280,9 @@ export function CampaignsView({
       setReasonTarget(null);
       setReasonText("");
       onToast(tr(lang, "toast_marked_not_launched"));
-      await Promise.all([loadCampaigns(), onReloadPlan()]);
+      void onReloadPlan();
     } catch (err) {
+      if (prevPayload) onCampaignsChange(prevPayload);
       setReasonErr(err instanceof Error ? err.message : "Erreur");
     } finally {
       setBusyId(null);
@@ -152,12 +292,14 @@ export function CampaignsView({
   const handleEvaluatePlan = async () => {
     setEvaluating(true);
     try {
-      await apiFetch(
+      const res = await apiFetch<{ plan_summary?: PlanSummaryPayload; summary?: PlanSummaryPayload }>(
         `/api/v1/workspace/${activeSlug}/plan/evaluate`,
         { method: "POST" },
         onUnauthorized
       );
-      await onReloadPlan();
+      const nextSummary = res.plan_summary || res.summary;
+      if (nextSummary) onPlanSummaryChange(nextSummary);
+      else await onReloadPlan();
       onToast(tr(lang, "toast_report_updated"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Erreur", true);
@@ -200,6 +342,13 @@ export function CampaignsView({
       ? tr(lang, "status_not_launched")
       : tr(lang, "status_proposed");
 
+  const progressStages = [
+    tr(lang, "prog_stage_1"),
+    tr(lang, "prog_stage_2"),
+    tr(lang, "prog_stage_3"),
+    tr(lang, "prog_stage_4"),
+  ];
+
   return (
     <main id="view-campaigns" className="settings-screen" ref={scrollRef}>
       <div className="settings-header">
@@ -227,11 +376,91 @@ export function CampaignsView({
             <p>{tr(lang, "campaigns_subtitle")}</p>
           </div>
         </div>
-        <button type="button" className="btn-primary sm" onClick={onOpenWizard}>
-          <CalendarClock size={14} />
-          <span>{activePlan ? tr(lang, "plan_new_goal") : tr(lang, "plan_open_wizard")}</span>
-        </button>
+        <div className="campaigns-header-actions">
+          <button
+            type="button"
+            id="prepare-campaign-now-btn"
+            className={`btn-primary sm ${preparing ? "is-busy" : ""}`}
+            disabled={preparing}
+            onClick={() => void handlePrepareNow()}
+          >
+            <Sparkles size={14} />
+            <span>{tr(lang, "prepare_campaign_now")}</span>
+          </button>
+          <button type="button" className="btn-outline sm" onClick={onOpenWizard}>
+            <CalendarClock size={14} />
+            <span>{activePlan ? tr(lang, "plan_new_goal") : tr(lang, "plan_open_wizard")}</span>
+          </button>
+        </div>
       </div>
+
+      <CampaignProgressBar
+        active={showProgress}
+        finishing={finishingProgress}
+        title={tr(lang, "prog_title")}
+        stages={progressStages}
+        doneLabel={tr(lang, "prog_done")}
+      />
+
+      {readyPack && (
+        <section className="campaign-ready-preview mask-reveal" aria-label={tr(lang, "ready_pack_title")}>
+          <div className="ready-preview-head">
+            <div className="ready-preview-title-row">
+              <strong>{tr(lang, "ready_pack_title")}</strong>
+              <span className="campaign-status-badge launched">
+                {readyPack.cached ? tr(lang, "ready_pack_cached_tag") : tr(lang, "ready_pack_fresh_tag")}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={tr(lang, "close")}
+              onClick={() => setReadyPack(null)}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div className="ready-preview-grid">
+            <div
+              className="ready-preview-poster"
+              onClick={(e) => {
+                setLightboxOrigin(e.currentTarget.getBoundingClientRect());
+                setLightboxSrc(`${readyPack.deliverables.poster_url}?t=${Date.now()}`);
+              }}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`${readyPack.deliverables.poster_url}?t=${Date.now()}`} alt={readyPack.deliverables.title} />
+            </div>
+            <div className="ready-preview-body">
+              <h3>{readyPack.deliverables.title}</h3>
+              <p className="campaign-sms-preview">{readyPack.deliverables.sms_text}</p>
+              <div className="ready-preview-actions">
+                <button
+                  type="button"
+                  className="btn-outline xs"
+                  onClick={() => void handleCopySmsText(readyPack.deliverables.sms_text)}
+                >
+                  <Copy size={13} />
+                  <span>{tr(lang, "copy")}</span>
+                </button>
+                <a className="btn-outline xs" href={readyPack.deliverables.pack_zip_url} download>
+                  <Download size={13} />
+                  <span>{tr(lang, "download_pack")}</span>
+                </a>
+                <button
+                  type="button"
+                  className={`btn-primary xs ${sendingPackMail ? "is-busy" : ""}`}
+                  disabled={sendingPackMail}
+                  onClick={() => void handleSendReadyPackEmail()}
+                >
+                  <Mail size={13} />
+                  <span>{tr(lang, "receive_by_email")}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {unreadNotifs.length > 0 && (
         <div className="notif-stack">
@@ -303,7 +532,7 @@ export function CampaignsView({
                 {`${formatShortDay(activePlan.schedule_day, lang)} ${activePlan.schedule_time}`}
               </span>
               <span>
-                <strong>Échéance :</strong> {fmtDate(activePlan.ends_at_utc)}
+                <strong>{`${tr(lang, "plan_due_date_label")} :`}</strong> {fmtDate(activePlan.ends_at_utc)}
               </span>
             </div>
 
@@ -378,7 +607,7 @@ export function CampaignsView({
                       <span>·</span>
                       <span>{cmp.target_segment}</span>
                       <span>·</span>
-                      <span>{`${cmp.exported_targets_count} cibles`}</span>
+                      <span>{`${cmp.exported_targets_count} ${tr(lang, "targets_unit")}`}</span>
                     </div>
                     <h3>{cmp.title}</h3>
                   </div>
@@ -422,6 +651,13 @@ export function CampaignsView({
                   </div>
 
                   <div className="campaign-download-links">
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => void handleCopySmsText(cmp.sms_text)}
+                    >
+                      <Copy size={12} /> SMS
+                    </button>
                     <a className="link-btn" href={cmp.excel_url} download>
                       Excel
                     </a>

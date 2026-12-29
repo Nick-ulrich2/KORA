@@ -1,7 +1,8 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
+  ChevronDown,
   Layers,
   LogOut,
   MessageSquare,
@@ -12,7 +13,7 @@ import {
   Sun,
   Users,
 } from "lucide-react";
-import { formatShortDay, tr } from "@/lib/i18n";
+import { tr } from "@/lib/i18n";
 import type { ChatThread, Lang, SettingsPayload, Theme, UserOut, ViewName } from "@/lib/types";
 import { MorphIcon, useElasticOverscroll } from "@/lib/ux";
 
@@ -24,6 +25,7 @@ export function Sidebar({
   activeSlug,
   activeView,
   unreadNotifications,
+  switchingTenant,
   threads,
   activeThreadId,
   collapsed,
@@ -45,6 +47,7 @@ export function Sidebar({
   activeSlug: string;
   activeView: ViewName;
   unreadNotifications?: number;
+  switchingTenant?: boolean;
   threads: ChatThread[];
   activeThreadId: string | null;
   collapsed: boolean;
@@ -60,15 +63,10 @@ export function Sidebar({
   onLogout: () => void;
 }) {
   const threadsRef = useElasticOverscroll<HTMLDivElement>();
+  const [chatSubOpen, setChatSubOpen] = useState(true);
   const allowedTenants = settings?.allowed_tenants || [
     { slug: activeSlug, name: activeSlug },
   ];
-  const sch = settings?.schedule;
-  const statusText = sch
-    ? sch.autonomous_enabled
-      ? `${tr(lang, "agent_active")} · ${formatShortDay(sch.day, lang)} ${sch.time}`
-      : tr(lang, "disabled")
-    : tr(lang, "agent_active");
 
   return (
     <aside id="sidebar" className={`sidebar ${collapsed ? "collapsed" : ""} ${mobileOpen ? "mobile-open" : ""}`}>
@@ -96,14 +94,18 @@ export function Sidebar({
             {tr(lang, "active_platform_label")}
           </label>
           <div className="tenant-current">
-            <span
-              className="dot-teal"
-              style={{ background: settings?.brand_kit.secondary_color || "var(--crimson)" }}
-            />
+            {switchingTenant ? (
+              <span className="doherty-spinner" style={{ width: 11, height: 11 }} />
+            ) : (
+              <span
+                className="dot-teal"
+                style={{ background: settings?.brand_kit.secondary_color || "var(--crimson)" }}
+              />
+            )}
             <select
               id="tenant-select"
               value={activeSlug}
-              disabled={allowedTenants.length <= 1}
+              disabled={allowedTenants.length <= 1 || Boolean(switchingTenant)}
               onChange={(e) => onSelectTenant(e.target.value)}
               aria-label="Plateforme active"
             >
@@ -115,61 +117,16 @@ export function Sidebar({
             </select>
           </div>
           <div className="tenant-sub">
-            {allowedTenants.length > 1
+            {switchingTenant
+              ? tr(lang, "switching_platform")
+              : allowedTenants.length > 1
               ? `${allowedTenants.length} ${lang === "en" ? "platforms" : "plateformes"}`
               : settings?.brand_kit.domain || "—"}
           </div>
         </div>
-
-
-        <button type="button" id="new-chat-btn" className="new-chat-btn" onClick={onNewChat}>
-          <Plus size={14} />
-          <span>{tr(lang, "new_chat")}</span>
-        </button>
       </div>
 
-      <div className="sb-threads-wrap" ref={threadsRef}>
-        <div className="sb-section-label">{tr(lang, "recent_threads")}</div>
-        <div className="threads-list">
-          {threads.length === 0 ? (
-            <div style={{ padding: "8px 10px", fontSize: 12, color: "var(--subtle)" }}>
-              {tr(lang, "no_threads")}
-            </div>
-          ) : (
-            threads.map((th) => (
-              <div
-                key={th.id}
-                className={`thread-item ${th.id === activeThreadId ? "active" : ""}`}
-                onClick={() => onOpenThread(th.id)}
-              >
-                <span className="thread-title">{th.title}</span>
-                <button
-                  type="button"
-                  className="thread-del"
-                  aria-label="Supprimer"
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    onDeleteThread(th.id);
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-
-      <div className="sb-bottom">
-        <button
-          type="button"
-          id="nav-chat-btn"
-          className={`nav-btn ${activeView === "chat" ? "active" : ""}`}
-          onClick={() => onSwitchView("chat")}
-        >
-          <MessageSquare size={15} />
-          <span>{tr(lang, "nav_chat")}</span>
-        </button>
+      <nav className="sb-main-nav" aria-label="Navigation principale" ref={threadsRef}>
         <button
           type="button"
           id="nav-campaigns-btn"
@@ -182,6 +139,78 @@ export function Sidebar({
             <span className="nav-notif-pill">{unreadNotifications}</span>
           )}
         </button>
+
+        <div className="sb-chat-group">
+          <div className="sb-chat-head">
+            <button
+              type="button"
+              id="nav-chat-btn"
+              className={`nav-btn ${activeView === "chat" ? "active" : ""}`}
+              onClick={() => {
+                onSwitchView("chat");
+                setChatSubOpen(true);
+              }}
+            >
+              <MessageSquare size={15} />
+              <span>{tr(lang, "nav_chat")}</span>
+            </button>
+            <button
+              type="button"
+              className={`icon-btn sb-sub-toggle ${chatSubOpen ? "open" : ""}`}
+              aria-label={chatSubOpen ? "Masquer les discussions" : "Afficher les discussions"}
+              onClick={() => setChatSubOpen((v) => !v)}
+            >
+              <ChevronDown size={14} />
+            </button>
+          </div>
+
+          {chatSubOpen && (
+            <div className="sb-chat-sub">
+              <button
+                type="button"
+                id="new-chat-btn"
+                className="new-chat-sub-btn"
+                onClick={onNewChat}
+              >
+                <Plus size={13} />
+                <span>{tr(lang, "new_chat")}</span>
+              </button>
+
+              <div className="sb-section-label sb-sub-label">{tr(lang, "recent_threads")}</div>
+              <div className="threads-list">
+                {threads.length === 0 ? (
+                  <div style={{ padding: "6px 8px", fontSize: 11.5, color: "var(--subtle)" }}>
+                    {tr(lang, "no_threads")}
+                  </div>
+                ) : (
+                  threads.map((th) => (
+                    <div
+                      key={th.id}
+                      className={`thread-item ${activeView === "chat" && th.id === activeThreadId ? "active" : ""}`}
+                      onClick={() => onOpenThread(th.id)}
+                    >
+                      <span className="thread-title">{th.title}</span>
+                      <button
+                        type="button"
+                        className="thread-del"
+                        aria-label="Supprimer"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          onDeleteThread(th.id);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </nav>
+
+      <div className="sb-bottom">
         <button
           type="button"
           id="nav-settings-btn"

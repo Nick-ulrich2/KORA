@@ -5,7 +5,7 @@ import { CalendarClock, FileUp, Menu, PanelLeft, Save, Upload } from "lucide-rea
 import { apiFetch } from "@/lib/api";
 import { formatShortDay, tr } from "@/lib/i18n";
 import type { DataSourceType, Deliverables, Lang, PlanSummaryPayload, SettingsPayload } from "@/lib/types";
-import { triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
+import { CampaignProgressBar, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -20,6 +20,9 @@ export function SettingsView({
   onExpandLeft,
   onOpenMobileMenu,
   onOpenWizard,
+  onDirtyChange,
+  onSettingsUpdated,
+  consumeFirstSessionCache,
   onReloadSettings,
   onDeliverablesReady,
   onToast,
@@ -34,6 +37,9 @@ export function SettingsView({
   onExpandLeft: () => void;
   onOpenMobileMenu: () => void;
   onOpenWizard: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onSettingsUpdated?: (next: SettingsPayload) => void;
+  consumeFirstSessionCache?: (slug: string) => boolean;
   onReloadSettings: () => Promise<void>;
   onDeliverablesReady: (del: Deliverables) => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -65,6 +71,7 @@ export function SettingsView({
   const [testingConn, setTestingConn] = useState(false);
   const [connStatus, setConnStatus] = useState<{ text: string; err: boolean } | null>(null);
   const [testingCamp, setTestingCamp] = useState(false);
+  const [finishingCamp, setFinishingCamp] = useState(false);
   const [campStatus, setCampStatus] = useState<{ text: string; err: boolean } | null>(null);
   const [uploadingCsv, setUploadingCsv] = useState(false);
   const [uploadingFileName, setUploadingFileName] = useState("");
@@ -118,6 +125,22 @@ export function SettingsView({
         oddsMode !== (settings.odds_budget.mode || "eco"))
   );
 
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  // Interroge le backend toutes les 5s uniquement tant qu'un import CSV est en cours d'analyse Churn.
+  useEffect(() => {
+    const hasTraining = (settings?.data_source.upload_history || []).some(
+      (item) => item.churn_status === "training"
+    );
+    if (!hasTraining) return;
+    const timer = window.setInterval(() => {
+      void onReloadSettings();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [settings?.data_source.upload_history, onReloadSettings]);
+
   const handleSave = async () => {
     if (!isTimeValid) {
       onToast(tr(lang, "val_time_invalid"), true);
@@ -129,7 +152,7 @@ export function SettingsView({
     }
     setSaving(true);
     try {
-      await apiFetch(
+      const updated = await apiFetch<SettingsPayload>(
         `/api/v1/workspace/${activeSlug}/settings`,
         {
           method: "PUT",
@@ -157,7 +180,12 @@ export function SettingsView({
         },
         onUnauthorized
       );
-      await onReloadSettings();
+      if (onSettingsUpdated && updated?.tenant_slug) {
+        onSettingsUpdated(updated);
+      } else {
+        await onReloadSettings();
+      }
+      onDirtyChange?.(false);
       triggerConfirmPulse(saveBtnRef.current, "teal");
       onToast(tr(lang, "toast_settings_saved"));
     } catch (err) {
@@ -277,52 +305,40 @@ export function SettingsView({
   };
 
   const handleTestCampaign = async () => {
+    const useCached = consumeFirstSessionCache ? consumeFirstSessionCache(activeSlug) : false;
     setTestingCamp(true);
+    setFinishingCamp(false);
     setCampStatus({ text: tr(lang, "test_campaign_running"), err: false });
     try {
       const runRes = await apiFetch<{
-        status: string;
-        campaign_id?: string | null;
-        error_message?: string | null;
-        qa_verdict?: { score?: number };
-        deliverables?: { title?: string; sms_text?: string; exported_targets_count?: number };
+        cached: boolean;
+        campaign_id: string;
+        qa_score?: number | null;
+        deliverables: Deliverables;
       }>(
-        `/api/v1/workspace/${activeSlug}/agent/run`,
+        `/api/v1/workspace/${activeSlug}/campaigns/quick-prepare`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            trigger_source: "manual",
-            language: lang,
-            dry_run: true,
-            idempotency_key: `manual_test_${Date.now()}`,
-            refresh_sports: false,
-            use_vision_qa: false,
-            max_qa_retries: 0,
-          }),
+          body: JSON.stringify({ language: lang, use_cached: useCached }),
         },
         onUnauthorized
       );
-      const ok = Boolean(runRes.campaign_id);
-      const qaScore = runRes.qa_verdict?.score !== undefined ? `QA ${runRes.qa_verdict.score}/100` : "OK";
+      setFinishingCamp(true);
+      const qaScore = runRes.qa_score !== undefined && runRes.qa_score !== null ? `QA ${runRes.qa_score}/100` : "OK";
       setCampStatus({
-        text: ok ? `● ${tr(lang, "test_campaign_done")} · ${qaScore}` : `× ${runRes.error_message || runRes.status}`,
-        err: !ok,
+        text: `● ${tr(lang, "test_campaign_done")} · ${runRes.cached ? tr(lang, "ready_pack_cached_tag") : qaScore}`,
+        err: false,
       });
-      onToast(ok ? `${tr(lang, "test_campaign_done")} (${qaScore})` : runRes.error_message || runRes.status, !ok);
-      if (ok && runRes.campaign_id) {
-        const base = `/api/v1/workspace/${activeSlug}/campaigns/${runRes.campaign_id}`;
-        onDeliverablesReady({
-          campaign_id: runRes.campaign_id,
-          title: runRes.deliverables?.title || "",
-          sms_text: runRes.deliverables?.sms_text || "",
-          exported_targets_count: runRes.deliverables?.exported_targets_count || 0,
-          poster_url: `${base}/poster`,
-          pdf_url: `${base}/pdf`,
-          excel_url: `${base}/excel`,
-          pack_zip_url: `${base}/pack.zip`,
-        });
-      }
+      onToast(
+        runRes.cached
+          ? tr(lang, "toast_cached_campaign_ready")
+          : `${tr(lang, "test_campaign_done")} (${qaScore})`
+      );
+      window.setTimeout(() => {
+        setFinishingCamp(false);
+        onDeliverablesReady(runRes.deliverables);
+      }, 340);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Erreur";
       setCampStatus({ text: `× ${msg}`, err: true });
@@ -733,6 +749,22 @@ export function SettingsView({
               <span className={`conn-pill ${campStatus.err ? "err" : ""}`}>{campStatus.text}</span>
             )}
           </div>
+          {(testingCamp || finishingCamp) && (
+            <div style={{ marginTop: 10 }}>
+              <CampaignProgressBar
+                active={testingCamp}
+                finishing={finishingCamp}
+                title={tr(lang, "prog_title")}
+                stages={[
+                  tr(lang, "prog_stage_1"),
+                  tr(lang, "prog_stage_2"),
+                  tr(lang, "prog_stage_3"),
+                  tr(lang, "prog_stage_4"),
+                ]}
+                doneLabel={tr(lang, "prog_done")}
+              />
+            </div>
+          )}
         </div>
 
         <div className="s-card">

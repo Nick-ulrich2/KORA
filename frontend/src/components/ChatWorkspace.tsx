@@ -17,6 +17,7 @@ import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type { ChatMessage, Deliverables, Lang, SettingsPayload } from "@/lib/types";
 import {
+  CampaignProgressBar,
   MorphIcon,
   PosterFlipLightbox,
   triggerConfirmPulse,
@@ -109,7 +110,10 @@ export function ChatWorkspace({
   settings,
   messages,
   deliverables,
+  loadingThread,
   isSending,
+  isGeneratingCampaign,
+  finishingCampaign,
   leftCollapsed,
   rightCollapsed,
   hasUnreadDeliverables,
@@ -128,7 +132,10 @@ export function ChatWorkspace({
   settings: SettingsPayload | null;
   messages: ChatMessage[];
   deliverables: Deliverables | null;
+  loadingThread?: boolean;
   isSending: boolean;
+  isGeneratingCampaign?: boolean;
+  finishingCampaign?: boolean;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
   hasUnreadDeliverables?: boolean;
@@ -137,7 +144,7 @@ export function ChatWorkspace({
   onOpenMobileMenu: () => void;
   onToggleRight: () => void;
   onCloseRight: () => void;
-  onSendMessage: (text: string) => Promise<void>;
+  onSendMessage: (text: string, opts?: { isCampaignHint?: boolean }) => Promise<void>;
   onUpdateDeliverables: (del: Deliverables) => void;
   onToast: (msg: string, isError?: boolean) => void;
   onUnauthorized: () => void;
@@ -312,14 +319,25 @@ export function ChatWorkspace({
         </header>
 
         <div id="chat-messages" className="chat-messages" ref={chatScrollRef}>
-          {!hasConversation && !isSending ? (
+          {loadingThread ? (
+            <div className="doherty-thinking mask-reveal">
+              <div className="doherty-head">
+                <span className="doherty-spinner" />
+                <span>{tr(lang, "loading_thread")}</span>
+              </div>
+              <div className="doherty-bars">
+                <div className="doherty-bar mid" />
+                <div className="doherty-bar short" />
+              </div>
+            </div>
+          ) : !hasConversation && !isSending ? (
             <div className="welcome-box">
               <h2>{tr(lang, "welcome_title")}</h2>
               <p>{tr(lang, "welcome_desc")}</p>
               <button
                 type="button"
                 className="btn-primary"
-                onClick={() => void onSendMessage(tr(lang, "prompt_chip_campaign"))}
+                onClick={() => void onSendMessage(tr(lang, "prompt_chip_campaign"), { isCampaignHint: true })}
               >
                 {tr(lang, "welcome_cta")}
               </button>
@@ -413,7 +431,22 @@ export function ChatWorkspace({
             ))
           )}
 
-          {isSending && (
+          {(isGeneratingCampaign || finishingCampaign) && (
+            <CampaignProgressBar
+              active={Boolean(isGeneratingCampaign)}
+              finishing={Boolean(finishingCampaign)}
+              title={tr(lang, "prog_title")}
+              stages={[
+                tr(lang, "prog_stage_1"),
+                tr(lang, "prog_stage_2"),
+                tr(lang, "prog_stage_3"),
+                tr(lang, "prog_stage_4"),
+              ]}
+              doneLabel={tr(lang, "prog_done")}
+            />
+          )}
+
+          {isSending && !isGeneratingCampaign && !finishingCampaign && (
             <div className="doherty-thinking mask-reveal">
               <div className="doherty-head">
                 <span className="doherty-spinner" />
@@ -433,7 +466,7 @@ export function ChatWorkspace({
             <button
               type="button"
               className="q-chip"
-              onClick={() => void onSendMessage(tr(lang, "prompt_chip_campaign"))}
+              onClick={() => void onSendMessage(tr(lang, "prompt_chip_campaign"), { isCampaignHint: true })}
             >
               {tr(lang, "chip_campaign")}
             </button>
@@ -543,7 +576,7 @@ export function ChatWorkspace({
               id="try-campaign-chat-btn"
               className={`${!hasConversation ? "btn-outline" : "btn-primary"} sm ${isSending ? "is-busy" : ""}`}
               disabled={isSending}
-              onClick={() => void onSendMessage(tr(lang, "prompt_chip_campaign"))}
+              onClick={() => void onSendMessage(tr(lang, "prompt_chip_campaign"), { isCampaignHint: true })}
             >
               <span>{tr(lang, "try_campaign_now")}</span>
             </button>

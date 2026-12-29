@@ -116,7 +116,8 @@ def get_engine(db_target: str | Path) -> Engine:
         engine = create_engine(
             url,
             connect_args={"prepare_threshold": None},
-            pool_pre_ping=True,
+            pool_pre_ping=False,
+            pool_recycle=240,
             pool_size=5,
             max_overflow=10,
             future=True,

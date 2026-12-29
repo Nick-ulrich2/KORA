@@ -34,8 +34,10 @@ from app.services.churn_service import (
     update_dataset_upload_churn_status,
 )
 from app.services.collector_service import CollectorError
-from app.services.email_service import list_email_schedules
+from app.services.email_service import _is_brevo_ready, _is_smtp_ready, list_email_schedules
 from app.services.plan_service import (
+    _count_feedback_for_plan,
+    _serialize_plan_row,
     create_campaign_plan,
     evaluate_due_campaign_plans,
     get_active_plan_summary,
@@ -187,16 +189,265 @@ def _mask_secret(config_dict: dict[str, Any]) -> dict[str, Any]:
     return safe
 
 
+def _build_settings_payload_with_conn(
+    conn,
+    runtime: AppRuntime,
+    clean_slug: str,
+    connected_user: Any,
+    tenant_dict: dict[str, Any] | None = None,
+    s_row: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Assemble tout le payload /settings sur une seule connexion SQL ouverte."""
+    if tenant_dict is None:
+        tenant = conn.execute(
+            "SELECT * FROM tenants WHERE slug = ? AND is_active = 1",
+            (clean_slug,),
+        ).fetchone()
+        if tenant is None:
+            raise CollectorError(f"Plateforme introuvable : {clean_slug}", status_code=404)
+        tenant_dict = dict(tenant)
+
+    tid = tenant_dict["id"]
+    if s_row is None:
+        s_row = _ensure_settings_row(conn, tid)
+
+    players_count = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM player_profiles WHERE tenant_id = ?",
+        (tid,),
+    ).fetchone()["cnt"]
+    matches_count = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM matches WHERE tenant_id = ?",
+        (tid,),
+    ).fetchone()["cnt"]
+
+    if connected_user.role == "group_admin":
+        allowed_tenants = [
+            {
+                "slug": r["slug"],
+                "name": r["name"],
+                "primary_color": r["primary_color"],
+            }
+            for r in conn.execute(
+                "SELECT slug, name, primary_color FROM tenants WHERE is_active = 1 ORDER BY slug"
+            ).fetchall()
+        ]
+    else:
+        allowed_tenants = [
+            {
+                "slug": tenant_dict["slug"],
+                "name": tenant_dict["name"],
+                "primary_color": tenant_dict["primary_color"],
+            }
+        ]
+
+    sched_rows = conn.execute(
+        """
+        SELECT id, recipient_email, frequency, include_pdf, include_excel,
+               is_active, last_sent_at_utc, created_at_utc
+        FROM email_schedules
+        WHERE tenant_id = ?
+        ORDER BY created_at_utc DESC
+        """,
+        (tid,),
+    ).fetchall()
+    recipients = [
+        {
+            "schedule_id": r["id"],
+            "recipient_email": r["recipient_email"],
+            "frequency": r["frequency"],
+            "include_pdf": bool(r["include_pdf"]),
+            "include_excel": bool(r["include_excel"]),
+            "is_active": bool(r["is_active"]),
+            "last_sent_at_utc": r["last_sent_at_utc"],
+            "created_at_utc": r["created_at_utc"],
+        }
+        for r in sched_rows
+    ]
+    upload_rows = conn.execute(
+        """
+        SELECT id, filename, file_size_bytes, rows_imported, profiles_synced,
+               source_kind, churn_status, uploaded_by_email, uploaded_at_utc
+        FROM dataset_uploads
+        WHERE tenant_id = ?
+        ORDER BY uploaded_at_utc DESC
+        LIMIT 10
+        """,
+        (tid,),
+    ).fetchall()
+
+    raw_ds_config = json.loads(s_row.get("data_source_config_json") or "{}")
+    logo_path = str(tenant_dict.get("logo_path") or "")
+    has_custom_logo = bool(
+        logo_path
+        and "kora" not in logo_path.lower()
+        and "placeholder" not in logo_path.lower()
+        and (PROJECT_ROOT / logo_path).exists()
+    )
+    smtp_configured = _is_brevo_ready(runtime.settings) or _is_smtp_ready(runtime.settings)
+
+    return {
+        "tenant_slug": clean_slug,
+        "tenant_name": tenant_dict["name"],
+        "user_role": connected_user.role,
+        "allowed_tenants": allowed_tenants,
+        "data_source": {
+            "type": s_row.get("data_source_type") or "csv",
+            "config": _mask_secret(raw_ds_config),
+            "players_loaded": int(players_count),
+            "upload_history": [dict(r) for r in upload_rows],
+        },
+        "schedule": {
+            "autonomous_enabled": bool(s_row.get("autonomous_enabled", 1)),
+            "frequency": s_row.get("schedule_frequency") or "weekly",
+            "day": s_row.get("schedule_day") or "Vendredi",
+            "time": s_row.get("schedule_time") or "14:00",
+            "default_language": s_row.get("default_language") or "fr",
+            "smtp_configured": smtp_configured,
+            "recipients": recipients,
+        },
+        "brand_kit": {
+            "name": tenant_dict["name"],
+            "domain": tenant_dict["domain"],
+            "primary_color": tenant_dict["primary_color"],
+            "secondary_color": tenant_dict["secondary_color"],
+            "accent_color": s_row.get("accent_color") or "#DC2626",
+            "payment_methods": json.loads(tenant_dict.get("payment_methods_json") or "[]"),
+            "has_logo": has_custom_logo,
+            "logo_url": f"/api/v1/workspace/{clean_slug}/settings/logo" if has_custom_logo else None,
+        },
+        "odds_budget": {
+            "mode": s_row.get("odds_mode") or "eco",
+            "api_key_configured": bool(runtime.settings.odds_api_key),
+            "cached_matches": int(matches_count),
+            "monthly_quota_total": 500,
+        },
+    }
+
+
+def _build_plan_summary_with_conn(conn, tenant_id: str, tenant_slug: str) -> dict[str, Any]:
+    plan_rows = conn.execute(
+        """
+        SELECT * FROM campaign_plans
+        WHERE tenant_id = ?
+        ORDER BY created_at_utc DESC
+        LIMIT 6
+        """,
+        (tenant_id,),
+    ).fetchall()
+    active_plan = None
+    recent_plans = []
+    for r in plan_rows:
+        counts = _count_feedback_for_plan(conn, tenant_id, str(r["started_at_utc"]))
+        serialized = _serialize_plan_row(r, counts)
+        recent_plans.append(serialized)
+        if active_plan is None and serialized["status"] in {"active", "due_notified"}:
+            active_plan = serialized
+
+    notif_rows = conn.execute(
+        """
+        SELECT id, kind, title, message, plan_id, is_read, created_at_utc
+        FROM tenant_notifications
+        WHERE tenant_id = ?
+        ORDER BY is_read ASC, created_at_utc DESC
+        LIMIT 12
+        """,
+        (tenant_id,),
+    ).fetchall()
+    unread_count = sum(1 for r in notif_rows if not bool(r["is_read"]))
+    reason_rows = conn.execute(
+        """
+        SELECT campaign_id, not_launched_reason, updated_at_utc
+        FROM campaign_feedback
+        WHERE tenant_id = ? AND launch_status = 'not_launched' AND not_launched_reason IS NOT NULL
+        ORDER BY updated_at_utc DESC
+        LIMIT 5
+        """,
+        (tenant_id,),
+    ).fetchall()
+    return {
+        "tenant_slug": tenant_slug,
+        "active_plan": active_plan,
+        "recent_plans": recent_plans,
+        "unread_notifications_count": unread_count,
+        "notifications": [
+            {
+                "id": r["id"],
+                "kind": r["kind"],
+                "title": r["title"],
+                "message": r["message"],
+                "plan_id": r["plan_id"],
+                "is_read": bool(r["is_read"]),
+                "created_at_utc": r["created_at_utc"],
+            }
+            for r in notif_rows
+        ],
+        "recent_feedback_reasons": [dict(r) for r in reason_rows],
+    }
+
+
+def _build_campaigns_payload_with_conn(conn, tenant_id: str, tenant_slug: str, brand_name: str, limit: int = 50) -> dict[str, Any]:
+    rows = conn.execute(
+        """
+        SELECT c.id, c.title, c.target_segment, c.brief_json, c.sms_text,
+               c.model_used, c.created_at_utc,
+               COALESCE(f.launch_status, 'proposed') AS launch_status,
+               f.not_launched_reason,
+               f.updated_at_utc AS feedback_updated_at_utc
+        FROM campaigns c
+        LEFT JOIN campaign_feedback f ON f.campaign_id = c.id
+        WHERE c.tenant_id = ?
+        ORDER BY c.created_at_utc DESC
+        LIMIT ?
+        """,
+        (tenant_id, max(1, min(int(limit), 100))),
+    ).fetchall()
+    counts = {"proposed": 0, "launched": 0, "not_launched": 0}
+    enriched = []
+    for r in rows:
+        cid = str(r["id"])
+        st = str(r["launch_status"] or "proposed")
+        if st not in counts:
+            st = "proposed"
+        counts[st] += 1
+        blob = json.loads(r["brief_json"] or "{}")
+        base_url = f"/api/v1/workspace/{tenant_slug}/campaigns/{cid}"
+        enriched.append(
+            {
+                "campaign_id": cid,
+                "title": r["title"],
+                "target_segment": r["target_segment"],
+                "sms_text": r["sms_text"] or "",
+                "model_used": r["model_used"] or "",
+                "exported_targets_count": int(blob.get("exported_targets_count") or 0),
+                "created_at_utc": r["created_at_utc"],
+                "launch_status": st,
+                "not_launched_reason": r["not_launched_reason"],
+                "feedback_updated_at_utc": r["feedback_updated_at_utc"],
+                "poster_url": f"{base_url}/poster",
+                "pdf_url": f"{base_url}/pdf",
+                "excel_url": f"{base_url}/excel",
+                "pack_zip_url": f"{base_url}/pack.zip",
+            }
+        )
+    return {
+        "tenant_slug": tenant_slug,
+        "brand_name": brand_name,
+        "counts": counts,
+        "campaigns": enriched,
+    }
+
+
 def build_settings_router(runtime: AppRuntime) -> APIRouter:
-    """Construit les routes `/api/v1/workspace/{slug}/settings*`."""
+    """Construit les routes `/api/v1/workspace/{slug}/settings*` et `/bootstrap`."""
     router = APIRouter(tags=["Settings V3"])
 
-    @router.get("/api/v1/workspace/{slug}/settings")
-    def get_workspace_settings(
+    @router.get("/api/v1/workspace/{slug}/bootstrap")
+    def get_workspace_bootstrap(
         slug: str,
         authorization: str | None = Header(default=None),
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
     ):
+        """Charge réglages, plan actif, fils du user et campagnes en 1 seule connexion SQL."""
         clean_slug, _, connected_user = runtime.authorize_workspace(slug, authorization, cookie_token)
         with get_connection(runtime.active_db_url) as conn:
             tenant = conn.execute(
@@ -206,84 +457,42 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
             if tenant is None:
                 raise CollectorError(f"Plateforme introuvable : {slug}", status_code=404)
             tenant_dict = dict(tenant)
-            s_row = _ensure_settings_row(conn, tenant_dict["id"])
-
-            players_count = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM player_profiles WHERE tenant_id = ?",
-                (tenant_dict["id"],),
-            ).fetchone()["cnt"]
-            matches_count = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM matches WHERE tenant_id = ?",
-                (tenant_dict["id"],),
-            ).fetchone()["cnt"]
-
-            if connected_user.role == "group_admin":
-                allowed_tenants = [
-                    {
-                        "slug": r["slug"],
-                        "name": r["name"],
-                        "primary_color": r["primary_color"],
-                    }
-                    for r in conn.execute(
-                        "SELECT slug, name, primary_color FROM tenants WHERE is_active = 1 ORDER BY slug"
-                    ).fetchall()
-                ]
-            else:
-                allowed_tenants = [
-                    {
-                        "slug": tenant_dict["slug"],
-                        "name": tenant_dict["name"],
-                        "primary_color": tenant_dict["primary_color"],
-                    }
-                ]
-
-        emails_info = list_email_schedules(runtime.active_db_url, clean_slug, settings=runtime.settings)
-        raw_ds_config = json.loads(s_row.get("data_source_config_json") or "{}")
-        logo_path = str(tenant_dict.get("logo_path") or "")
-        has_custom_logo = bool(
-            logo_path
-            and "kora" not in logo_path.lower()
-            and "placeholder" not in logo_path.lower()
-            and (PROJECT_ROOT / logo_path).exists()
-        )
-
+            tid = tenant_dict["id"]
+            settings_payload = _build_settings_payload_with_conn(conn, runtime, clean_slug, connected_user, tenant_dict=tenant_dict)
+            plan_payload = _build_plan_summary_with_conn(conn, tid, clean_slug)
+            thread_rows = conn.execute(
+                """
+                SELECT id, title, language, last_campaign_id, created_at_utc, updated_at_utc
+                FROM chat_threads
+                WHERE tenant_id = ? AND user_id = ?
+                ORDER BY updated_at_utc DESC
+                LIMIT 30
+                """,
+                (tid, connected_user.id),
+            ).fetchall()
+            campaigns_payload = _build_campaigns_payload_with_conn(
+                conn,
+                tid,
+                clean_slug,
+                tenant_dict["name"],
+                limit=50,
+            )
         return {
-            "tenant_slug": clean_slug,
-            "tenant_name": tenant_dict["name"],
-            "user_role": connected_user.role,
-            "allowed_tenants": allowed_tenants,
-            "data_source": {
-                "type": s_row.get("data_source_type") or "csv",
-                "config": _mask_secret(raw_ds_config),
-                "players_loaded": int(players_count),
-                "upload_history": list_dataset_uploads(runtime.active_db_url, clean_slug, limit=10),
-            },
-            "schedule": {
-                "autonomous_enabled": bool(s_row.get("autonomous_enabled", 1)),
-                "frequency": s_row.get("schedule_frequency") or "weekly",
-                "day": s_row.get("schedule_day") or "Vendredi",
-                "time": s_row.get("schedule_time") or "14:00",
-                "default_language": s_row.get("default_language") or "fr",
-                "smtp_configured": emails_info["smtp_configured"],
-                "recipients": emails_info["schedules"],
-            },
-            "brand_kit": {
-                "name": tenant_dict["name"],
-                "domain": tenant_dict["domain"],
-                "primary_color": tenant_dict["primary_color"],
-                "secondary_color": tenant_dict["secondary_color"],
-                "accent_color": s_row.get("accent_color") or "#DC2626",
-                "payment_methods": json.loads(tenant_dict.get("payment_methods_json") or "[]"),
-                "has_logo": has_custom_logo,
-                "logo_url": f"/api/v1/workspace/{clean_slug}/settings/logo" if has_custom_logo else None,
-            },
-            "odds_budget": {
-                "mode": s_row.get("odds_mode") or "eco",
-                "api_key_configured": bool(runtime.settings.odds_api_key),
-                "cached_matches": int(matches_count),
-                "monthly_quota_total": 500,
-            },
+            "settings": settings_payload,
+            "plan": plan_payload,
+            "threads": [dict(r) for r in thread_rows],
+            "campaigns": campaigns_payload,
         }
+
+    @router.get("/api/v1/workspace/{slug}/settings")
+    def get_workspace_settings(
+        slug: str,
+        authorization: str | None = Header(default=None),
+        cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
+    ):
+        clean_slug, _, connected_user = runtime.authorize_workspace(slug, authorization, cookie_token)
+        with get_connection(runtime.active_db_url) as conn:
+            return _build_settings_payload_with_conn(conn, runtime, clean_slug, connected_user)
 
     @router.put("/api/v1/workspace/{slug}/settings")
     def update_workspace_settings(
@@ -292,7 +501,7 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
         authorization: str | None = Header(default=None),
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
     ):
-        clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
+        clean_slug, _, connected_user = runtime.authorize_workspace(slug, authorization, cookie_token)
         now_iso = datetime.now(timezone.utc).isoformat()
 
         with get_connection(runtime.active_db_url) as conn:
@@ -361,8 +570,33 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
                 (new_domain, new_primary, new_secondary, new_payments, tenant_dict["id"]),
             )
             conn.commit()
-
-        return get_workspace_settings(clean_slug, authorization=authorization, cookie_token=cookie_token)
+            updated_tenant = {
+                **tenant_dict,
+                "domain": new_domain,
+                "primary_color": new_primary,
+                "secondary_color": new_secondary,
+                "payment_methods_json": new_payments,
+            }
+            updated_s_row = {
+                **s_row,
+                "data_source_type": payload.data_source_type,
+                "data_source_config_json": json.dumps(merged_cfg, ensure_ascii=False),
+                "autonomous_enabled": 1 if payload.autonomous_enabled else 0,
+                "schedule_frequency": payload.schedule_frequency,
+                "schedule_day": payload.schedule_day.strip(),
+                "schedule_time": payload.schedule_time.strip(),
+                "default_language": payload.default_language,
+                "accent_color": accent,
+                "odds_mode": payload.odds_mode,
+            }
+            return _build_settings_payload_with_conn(
+                conn,
+                runtime,
+                clean_slug,
+                connected_user,
+                tenant_dict=updated_tenant,
+                s_row=updated_s_row,
+            )
 
     @router.post("/api/v1/workspace/{slug}/settings/logo")
     async def upload_workspace_logo(
@@ -761,7 +995,8 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
             send_emails=True,
             exports_root=runtime.exports_dir_override,
         )
-        return {"evaluated": evaluated, "summary": get_active_plan_summary(runtime.active_db_url, clean_slug)}
+        plan_summary = get_active_plan_summary(runtime.active_db_url, clean_slug)
+        return {"evaluated": evaluated, "summary": plan_summary, "plan_summary": plan_summary}
 
     @router.post("/api/v1/workspace/{slug}/notifications/{notification_id}/read")
     def read_workspace_notification(

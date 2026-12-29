@@ -48,6 +48,7 @@ from app.services.churn_service import bootstrap_default_dataset_if_empty
 from app.services.collector_service import CollectorError
 from app.services.email_service import run_due_email_schedules
 from app.services.job_service import recover_interrupted_jobs
+from app.services.plan_service import prewarm_cached_campaign_if_needed
 
 
 def create_app(
@@ -116,6 +117,18 @@ def create_app(
                 models_dir_override,
             )
             logger.info("Résultat bootstrap dataset initial : %s", result)
+            prewarm = await run_in_threadpool(
+                prewarm_cached_campaign_if_needed,
+                initialized_db_url,
+                "plateforme-bet-1",
+                active_settings,
+                models_dir_override,
+                exports_dir_override,
+                scraper_override,
+                dataset_path_override,
+                strategy_generator_override,
+            )
+            logger.info("Préchauffage campagne en cache : %s", prewarm)
         except Exception:
             logger.exception("Erreur lors du bootstrap du dataset par défaut")
 
