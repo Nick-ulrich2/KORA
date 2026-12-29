@@ -19,6 +19,7 @@ Comment on choisit le gagnant honnêtement :
 
 from __future__ import annotations
 
+import gc
 from typing import Any
 
 import numpy as np
@@ -49,8 +50,8 @@ def build_candidate_models(random_state: int = 42) -> dict[str, Pipeline]:
                 "classifier",
                 HistGradientBoostingClassifier(
                     max_depth=4,
-                    learning_rate=0.035,
-                    max_iter=180,
+                    learning_rate=0.05,
+                    max_iter=120,
                     min_samples_leaf=30,
                     l2_regularization=4.0,
                     class_weight="balanced",
@@ -67,13 +68,13 @@ def build_candidate_models(random_state: int = 42) -> dict[str, Pipeline]:
             (
                 "classifier",
                 RandomForestClassifier(
-                    n_estimators=220,
-                    max_depth=9,
+                    n_estimators=100,
+                    max_depth=8,
                     min_samples_leaf=18,
                     max_features="sqrt",
                     class_weight="balanced",
                     random_state=random_state,
-                    n_jobs=-1,
+                    n_jobs=1,
                 ),
             ),
         ]
@@ -86,7 +87,7 @@ def build_candidate_models(random_state: int = 42) -> dict[str, Pipeline]:
             (
                 "classifier",
                 LogisticRegression(
-                    max_iter=800,
+                    max_iter=500,
                     C=0.4,
                     class_weight="balanced",
                     random_state=random_state,
@@ -131,11 +132,11 @@ def benchmark_and_select_champion(
     """Compare les 3 modèles sur Train (validation croisée), garde le meilleur et vérifie sur Test."""
     candidate_models = build_candidate_models(random_state=random_state)
 
-    # On choisit jusqu'à 5 groupes de validation équilibrés (sans jamais avoir plus de groupes que de cas).
+    # On choisit jusqu'à 3 groupes de validation équilibrés (sans jamais avoir plus de groupes que de cas).
     count_stayed = int((train_labels == 0).sum())
     count_churned = int((train_labels == 1).sum())
     smallest_class_count = min(count_stayed, count_churned)
-    number_of_folds = max(2, min(5, smallest_class_count))
+    number_of_folds = max(2, min(3, smallest_class_count))
     cross_validation_splitter = StratifiedKFold(
         n_splits=number_of_folds,
         shuffle=True,
@@ -213,7 +214,7 @@ def benchmark_and_select_champion(
         test_features,
         test_labels,
         scoring="roc_auc",
-        n_repeats=3,
+        n_repeats=2,
         random_state=random_state,
     )
     importance_series = pd.Series(permutation_result.importances_mean, index=CHURN_FEATURES)
@@ -223,4 +224,5 @@ def benchmark_and_select_champion(
     for feature_name, importance_drop in most_important_features.items():
         feature_importance_map[feature_name] = round(float(importance_drop), 4)
 
+    gc.collect()
     return champion_model_name, benchmark, feature_importance_map

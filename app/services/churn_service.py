@@ -12,8 +12,10 @@ CONTEXTE DANS LE PROJET :
 from __future__ import annotations
 
 import csv
+import gc
 from io import BytesIO, StringIO
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +38,7 @@ UPLOADS_DIR = PROJECT_ROOT / "data" / "uploads"
 DEFAULT_DATASET_PATH = SEEDS_DIR / "primebet_players_clean.csv"
 BUNDLED_DEFAULT_DATASET_PATH = PROJECT_ROOT / "assets" / "seeds" / "primebet_players_clean.csv.gz"
 DEFAULT_MODELS_DIR = PROJECT_ROOT / "models"
+logger = logging.getLogger(__name__)
 
 
 def resolve_tenant_dataset_path(tenant_slug: str) -> Path:
@@ -218,6 +221,7 @@ def train_tenant_churn(
             conn.execute(f"{insert_prefix} {values_sql}", flat_params)
         conn.commit()
 
+    gc.collect()
     return {
         "tenant_slug": slug,
         "model_id": model_id,
@@ -717,16 +721,24 @@ def bootstrap_default_dataset_if_empty(
         )
 
     if profiles_count > 0 and models_count > 0:
+        logger.info(
+            "Bootstrap dataset ignoré pour %s (déjà prêt : %s profils, %s modèle actif).",
+            clean_slug,
+            profiles_count,
+            models_count,
+        )
         return {"status": "already_ready", "profiles_count": profiles_count, "models_count": models_count}
 
     try:
         dataset_path = resolve_tenant_dataset_path(clean_slug)
     except CollectorError:
+        logger.warning("Bootstrap dataset : aucun fichier trouvé pour %s.", clean_slug)
         return {"status": "no_dataset_found"}
 
     upload_id: str | None = None
     synced = profiles_count
     if profiles_count == 0:
+        logger.info("Bootstrap dataset : import des profils initiaux pour %s depuis %s.", clean_slug, dataset_path.name)
         synced = sync_tenant_player_profiles(
             db_target,
             clean_slug,
@@ -745,8 +757,29 @@ def bootstrap_default_dataset_if_empty(
                 churn_status="training",
                 uploaded_by_email="system@kora.com",
             )
+    elif models_count == 0:
+        with get_connection(db_target) as conn:
+            existing_uploads = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM dataset_uploads WHERE tenant_id = ?",
+                    (tid,),
+                ).fetchone()["cnt"]
+            )
+        if existing_uploads == 0:
+            upload_id = record_dataset_upload(
+                db_target,
+                clean_slug,
+                filename="primebet_players_clean.csv",
+                file_size_bytes=dataset_path.stat().st_size if dataset_path.exists() else 0,
+                rows_imported=profiles_count,
+                profiles_synced=profiles_count,
+                source_kind="default_seed",
+                churn_status="training",
+                uploaded_by_email="system@kora.com",
+            )
 
     if models_count == 0 and synced > 0:
+        logger.info("Bootstrap dataset : entraînement du modèle Churn initial pour %s (%s profils).", clean_slug, synced)
         try:
             train_tenant_churn(
                 db_target,
@@ -756,12 +789,15 @@ def bootstrap_default_dataset_if_empty(
             )
             if upload_id:
                 update_dataset_upload_churn_status(db_target, upload_id, "ready")
+            logger.info("Bootstrap dataset terminé pour %s : modèle Churn prêt.", clean_slug)
             return {"status": "bootstrapped", "profiles_synced": synced, "churn_trained": True, "upload_id": upload_id}
         except Exception as exc:
             if upload_id:
                 update_dataset_upload_churn_status(db_target, upload_id, "failed")
+            logger.exception("Bootstrap dataset : échec entraînement Churn pour %s", clean_slug)
             return {"status": "profiles_only", "profiles_synced": synced, "churn_trained": False, "error": str(exc)}
 
     if upload_id and models_count > 0:
         update_dataset_upload_churn_status(db_target, upload_id, "ready")
+    logger.info("Bootstrap dataset : %s profils synchronisés pour %s.", synced, clean_slug)
     return {"status": "profiles_synced", "profiles_synced": synced, "churn_trained": models_count > 0}

@@ -20,6 +20,7 @@ Ce fichier se lit comme une recette en 5 étapes :
 
 from __future__ import annotations
 
+import gc
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -164,6 +165,12 @@ def train_and_score_tenant_churn(
     scored_at = datetime.now(timezone.utc).isoformat()
     player_records = build_player_score_rows(cleaned_players_table, scored_at)
 
+    unique_profiles_count = int(len(unique_players_table))
+    train_size = int(len(train_features))
+    test_size = int(len(test_features))
+    del unique_players_table, all_unique_features, train_features, test_features
+    gc.collect()
+
     # Calcul des montants en jeu uniquement sur les joueurs que l'on a le droit de contacter (hors RG).
     is_not_rg_blocked = cleaned_players_table["responsible_gambling_flag"].astype(str).str.lower() != "yes"
     is_eligible_at_risk = is_not_rg_blocked & cleaned_players_table["risk_level"].isin(["Critique", "Modéré"])
@@ -175,7 +182,7 @@ def train_and_score_tenant_churn(
     monthly_positive_ggr_usd = positive_ggr_usd / safe_tenure_months
 
     rg_flagged_count = int((cleaned_players_table["responsible_gambling_flag"].astype(str).str.lower() == "yes").sum())
-    duplicates_excluded_count = int(len(cleaned_players_table) - len(unique_players_table))
+    duplicates_excluded_count = int(len(cleaned_players_table) - unique_profiles_count)
 
     metrics_payload = {
         "currency": "USD",
@@ -185,10 +192,10 @@ def train_and_score_tenant_churn(
         "critical_monthly_ggr_at_risk_usd": round(float(monthly_positive_ggr_usd.loc[is_eligible_critical].sum()), 2),
         "dataset": {
             "total_rows": int(len(cleaned_players_table)),
-            "unique_profiles_used_for_eval": int(len(unique_players_table)),
+            "unique_profiles_used_for_eval": unique_profiles_count,
             "duplicates_excluded_from_eval": duplicates_excluded_count,
-            "train_size": int(len(train_features)),
-            "test_size": int(len(test_features)),
+            "train_size": train_size,
+            "test_size": test_size,
             "rg_flagged_players": rg_flagged_count,
         },
         "segmentation": {

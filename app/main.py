@@ -105,6 +105,20 @@ def create_app(
                 logger.exception("Erreur lors du balayage autonome V3")
             await asyncio.sleep(interval_sec)
 
+    async def _delayed_bootstrap(initialized_db_url: str) -> None:
+        """Laisse le serveur ouvrir son port et répondre au login avant le bootstrap ML initial."""
+        await asyncio.sleep(5)
+        try:
+            result = await run_in_threadpool(
+                bootstrap_default_dataset_if_empty,
+                initialized_db_url,
+                "plateforme-bet-1",
+                models_dir_override,
+            )
+            logger.info("Résultat bootstrap dataset initial : %s", result)
+        except Exception:
+            logger.exception("Erreur lors du bootstrap du dataset par défaut")
+
     @asynccontextmanager
     async def lifespan(_fastapi_instance: FastAPI):
         """Actions lancées automatiquement une seule fois au démarrage puis à l'arrêt du serveur."""
@@ -126,14 +140,7 @@ def create_app(
         bootstrap_task = None
         scheduler_task = None
         if should_run_scheduler:
-            bootstrap_task = asyncio.create_task(
-                run_in_threadpool(
-                    bootstrap_default_dataset_if_empty,
-                    initialized_db_url,
-                    "plateforme-bet-1",
-                    models_dir_override,
-                )
-            )
+            bootstrap_task = asyncio.create_task(_delayed_bootstrap(initialized_db_url))
             scheduler_task = asyncio.create_task(_email_scheduler_loop())
 
         autonomous_task = None

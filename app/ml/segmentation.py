@@ -16,6 +16,8 @@ joueur occasionnel.
 
 from __future__ import annotations
 
+import gc
+
 import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
@@ -82,7 +84,7 @@ def build_segmentation_pipeline(random_state: int = 42) -> Pipeline:
             # Met toutes les colonnes à la même échelle (obligatoire pour K-Means).
             ("standard_scaler", StandardScaler()),
             # Coupe les joueurs en 4 groupes qui se ressemblent le plus possible.
-            ("kmeans_4_groups", KMeans(n_clusters=4, random_state=random_state, n_init=15)),
+            ("kmeans_4_groups", KMeans(n_clusters=4, random_state=random_state, n_init=10)),
         ]
     )
 
@@ -129,9 +131,20 @@ def segment_players(
     players_table["cluster"] = segmentation_pipeline.fit_predict(players_table[SEGMENT_FEATURES])
 
     # Le score Silhouette (de -1 à 1) dit si nos 4 groupes sont bien séparés (plus c'est haut, mieux c'est).
+    # Échantillonnage à 1500 lignes pour éviter une matrice N×N géante en mémoire (849 Mo sur 10 300 joueurs).
     preparation_steps_only = segmentation_pipeline[:-1]
     prepared_features = preparation_steps_only.transform(players_table[SEGMENT_FEATURES])
-    silhouette_quality_score = float(silhouette_score(prepared_features, players_table["cluster"]))
+    sample_size = 1500 if len(players_table) > 1500 else None
+    silhouette_quality_score = float(
+        silhouette_score(
+            prepared_features,
+            players_table["cluster"],
+            sample_size=sample_size,
+            random_state=random_state,
+        )
+    )
+    del prepared_features
+    gc.collect()
 
     # On donne un vrai nom métier à chaque numéro de groupe.
     group_id_to_profile_name = assign_persona_names(players_table)
