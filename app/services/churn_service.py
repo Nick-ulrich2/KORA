@@ -23,16 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from app.core.config import PROJECT_ROOT, normalize_database_url
 from app.db.database import get_connection
-from app.ml.churn_engine import (
-    CHURN_FEATURES,
-    DEDUP_SIGNATURE,
-    prepare_usd_dataframe,
-    train_and_score_tenant_churn,
-)
 from app.services.collector_service import CollectorError
 
 SEEDS_DIR = PROJECT_ROOT / "data" / "seeds"
@@ -73,6 +65,9 @@ def import_tenant_players_csv(
     csv_bytes: bytes,
 ) -> dict[str, Any]:
     """Valide puis enregistre un fichier CSV joueurs propre à la marque active."""
+    import pandas as pd
+    from app.ml.churn_engine import CHURN_FEATURES, DEDUP_SIGNATURE, prepare_usd_dataframe
+
     with get_connection(db_target) as conn:
         tenant = _resolve_tenant(conn, tenant_slug)
         slug = tenant["slug"]
@@ -131,6 +126,8 @@ def train_tenant_churn(
     models_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Entraîne le moteur V2 (USD) pour une marque et sauvegarde scores + modèle en base."""
+    from app.ml.churn_engine import train_and_score_tenant_churn
+
     with get_connection(db_target) as conn:
         tenant = _resolve_tenant(conn, tenant_slug)
         tid = tenant["id"]

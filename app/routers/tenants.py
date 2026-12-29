@@ -34,8 +34,8 @@ def build_tenants_router(app_runtime: AppRuntime) -> APIRouter:
     """Crée les endpoints `/health` et `/api/v1/tenants`."""
     router = APIRouter()
 
-    @router.get("/health", tags=["System"])
-    @router.get("/api/v1/health", tags=["System"])
+    @router.api_route("/health", methods=["GET", "HEAD"], tags=["System"])
+    @router.api_route("/api/v1/health", methods=["GET", "HEAD"], tags=["System"])
     def health() -> dict[str, Any]:
         """Vérifie en un coup d'œil que l'API et la base de données répondent."""
         with get_connection(app_runtime.active_db_url) as connection:

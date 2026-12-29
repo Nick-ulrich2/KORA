@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
@@ -117,18 +118,20 @@ def create_app(
                 models_dir_override,
             )
             logger.info("Résultat bootstrap dataset initial : %s", result)
-            prewarm = await run_in_threadpool(
-                prewarm_cached_campaign_if_needed,
-                initialized_db_url,
-                "plateforme-bet-1",
-                active_settings,
-                models_dir_override,
-                exports_dir_override,
-                scraper_override,
-                dataset_path_override,
-                strategy_generator_override,
-            )
-            logger.info("Préchauffage campagne en cache : %s", prewarm)
+            # Sur Render Free (512 Mo), on évite de lancer Pillow + Unsplash dès le démarrage.
+            if os.getenv("ENABLE_STARTUP_PREWARM", "").strip().lower() in {"1", "true", "yes"}:
+                prewarm = await run_in_threadpool(
+                    prewarm_cached_campaign_if_needed,
+                    initialized_db_url,
+                    "plateforme-bet-1",
+                    active_settings,
+                    models_dir_override,
+                    exports_dir_override,
+                    scraper_override,
+                    dataset_path_override,
+                    strategy_generator_override,
+                )
+                logger.info("Préchauffage campagne en cache : %s", prewarm)
         except Exception:
             logger.exception("Erreur lors du bootstrap du dataset par défaut")
 

@@ -18,13 +18,13 @@ Sécurité SQL (verrouillée côté Python, jamais déléguée à l'IA) :
 from __future__ import annotations
 
 import logging
+import math
 import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-import pandas as pd
 from pydantic import BaseModel, Field
 
 from app.ai.client import generate_structured_output
@@ -261,26 +261,36 @@ def validate_and_scope_readonly_sql(raw_sql: str) -> str:
     return cleaned
 
 
+def _is_missing(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, float):
+        return math.isnan(value)
+    return False
+
+
 def _safe_float(value: Any) -> float | None:
-    if value is None or pd.isna(value):
+    if _is_missing(value):
         return None
     try:
-        return float(value)
+        num = float(value)
+        return None if math.isnan(num) else num
     except (TypeError, ValueError):
         return None
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
-    if value is None or pd.isna(value):
+    if _is_missing(value):
         return default
     try:
-        return int(float(value))
+        num = float(value)
+        return default if math.isnan(num) else int(num)
     except (TypeError, ValueError):
         return default
 
 
 def _safe_str(value: Any) -> str | None:
-    if value is None or pd.isna(value):
+    if _is_missing(value):
         return None
     text = str(value).strip()
     return text or None
@@ -319,6 +329,8 @@ def sync_tenant_player_profiles(
 
     if not resolved_path.exists():
         return 0
+
+    import pandas as pd
 
     df = pd.read_csv(resolved_path)
     if df.empty:

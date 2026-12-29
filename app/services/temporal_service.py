@@ -17,10 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from app.db.database import get_connection
-from app.ml.temporal_engine import (
-    generate_synthetic_player_events,
-    train_and_score_temporal_churn,
-)
 from app.services.churn_service import DEFAULT_MODELS_DIR, resolve_tenant_dataset_path
 from app.services.collector_service import CollectorError
 
@@ -48,6 +44,11 @@ def train_tenant_temporal_churn(
     models_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Génère les séquences datées démo, entraîne la fenêtre 21j->21j et persiste en base."""
+    from app.ml.temporal_engine import (
+        generate_synthetic_player_events,
+        train_and_score_temporal_churn,
+    )
+
     with get_connection(db_target) as conn:
         tenant = _resolve_tenant(conn, tenant_slug)
         tid = tenant["id"]

@@ -13,6 +13,7 @@ CONTEXTE DANS LE PROJET :
 from __future__ import annotations
 
 import base64
+import gc
 import json
 import logging
 import re
@@ -636,6 +637,7 @@ Rédige le MarketingBriefV2 complet pour cette enseigne :
         )
         conn.commit()
 
+    gc.collect()
     return {
         "campaign_id": campaign_id,
         "tenant_slug": clean_slug,
