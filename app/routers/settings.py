@@ -27,8 +27,11 @@ from app.routers.deps import AUTH_COOKIE_NAME, AppRuntime
 from app.services.auth_service import AuthError
 from app.services.churn_service import (
     import_tenant_players_csv,
+    list_dataset_uploads,
+    record_dataset_upload,
     resolve_tenant_dataset_path,
     train_tenant_churn,
+    update_dataset_upload_churn_status,
 )
 from app.services.collector_service import CollectorError
 from app.services.email_service import list_email_schedules
@@ -60,11 +63,19 @@ def _train_churn_in_background(
     db_url: str,
     tenant_slug: str,
     models_dir: Path | None,
+    upload_id: str | None = None,
 ) -> None:
     try:
         train_tenant_churn(db_url, tenant_slug, models_dir=models_dir)
+        if upload_id:
+            update_dataset_upload_churn_status(db_url, upload_id, "ready")
         logger.info("Modèle Churn entraîné en arrière-plan pour %s", tenant_slug)
     except Exception:
+        if upload_id:
+            try:
+                update_dataset_upload_churn_status(db_url, upload_id, "failed")
+            except Exception:
+                pass
         logger.exception("Échec entraînement Churn en arrière-plan pour %s", tenant_slug)
 
 
@@ -245,6 +256,7 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
                 "type": s_row.get("data_source_type") or "csv",
                 "config": _mask_secret(raw_ds_config),
                 "players_loaded": int(players_count),
+                "upload_history": list_dataset_uploads(runtime.active_db_url, clean_slug, limit=10),
             },
             "schedule": {
                 "autonomous_enabled": bool(s_row.get("autonomous_enabled", 1)),
@@ -473,7 +485,7 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
         authorization: str | None = Header(default=None),
         cookie_token: str | None = Cookie(default=None, alias=AUTH_COOKIE_NAME),
     ):
-        clean_slug, _, _ = runtime.authorize_workspace(slug, authorization, cookie_token)
+        clean_slug, _, connected_user = runtime.authorize_workspace(slug, authorization, cookie_token)
         filename = (file.filename or "").lower()
         if not filename.endswith(".csv"):
             raise CollectorError("Seuls les fichiers .csv sont acceptés.", status_code=400)
@@ -499,15 +511,29 @@ def build_settings_router(runtime: AppRuntime) -> APIRouter:
             None,
             True,
         )
+        upload_id = await run_in_threadpool(
+            record_dataset_upload,
+            runtime.active_db_url,
+            clean_slug,
+            filename=file.filename or "players.csv",
+            file_size_bytes=len(raw_bytes),
+            rows_imported=result["rows_imported"],
+            profiles_synced=players_count,
+            source_kind="manual_csv",
+            churn_status="training",
+            uploaded_by_email=connected_user.email,
+        )
         background_tasks.add_task(
             _train_churn_in_background,
             runtime.active_db_url,
             clean_slug,
             runtime.models_dir_override,
+            upload_id,
         )
         return {
             **result,
             "status": "ok",
+            "upload_id": upload_id,
             "profiles_synced": players_count,
             "churn_training_started": True,
         }

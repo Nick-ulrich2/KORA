@@ -28,6 +28,18 @@ export interface EmailRecipient {
   last_sent_at_utc?: string | null;
 }
 
+export interface DatasetUploadItem {
+  id: string;
+  filename: string;
+  file_size_bytes: number;
+  rows_imported: number;
+  profiles_synced: number;
+  source_kind: "default_seed" | "manual_csv" | string;
+  churn_status: "ready" | "training" | "failed" | string;
+  uploaded_by_email?: string | null;
+  uploaded_at_utc: string;
+}
+
 export interface SettingsPayload {
   tenant_slug: string;
   tenant_name: string;
@@ -44,6 +56,7 @@ export interface SettingsPayload {
       sql_view?: string;
     };
     players_loaded: number;
+    upload_history?: DatasetUploadItem[];
   };
   schedule: {
     autonomous_enabled: boolean;

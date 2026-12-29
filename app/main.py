@@ -44,6 +44,7 @@ from app.routers.settings import build_settings_router
 from app.routers.tenants import build_tenants_router
 from app.routers.users import build_users_router
 from app.services.auth_service import AuthError, ensure_initial_admin, seed_default_users
+from app.services.churn_service import bootstrap_default_dataset_if_empty
 from app.services.collector_service import CollectorError
 from app.services.email_service import run_due_email_schedules
 from app.services.job_service import recover_interrupted_jobs
@@ -122,8 +123,17 @@ def create_app(
         recover_interrupted_jobs(initialized_db_url, stale_minutes=stale_limit_minutes)
 
         # 4. Démarrer l'envoi automatique des e-mails planifiés (désactivé dans les tests).
+        bootstrap_task = None
         scheduler_task = None
         if should_run_scheduler:
+            bootstrap_task = asyncio.create_task(
+                run_in_threadpool(
+                    bootstrap_default_dataset_if_empty,
+                    initialized_db_url,
+                    "plateforme-bet-1",
+                    models_dir_override,
+                )
+            )
             scheduler_task = asyncio.create_task(_email_scheduler_loop())
 
         autonomous_task = None
@@ -135,6 +145,10 @@ def create_app(
             yield
         finally:
             # À l'arrêt du serveur, on stoppe proprement les tâches périodiques.
+            if bootstrap_task is not None and not bootstrap_task.done():
+                bootstrap_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await bootstrap_task
             if scheduler_task is not None:
                 scheduler_task.cancel()
                 with suppress(asyncio.CancelledError):

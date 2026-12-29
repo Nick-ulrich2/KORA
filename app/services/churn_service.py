@@ -34,6 +34,7 @@ from app.services.collector_service import CollectorError
 SEEDS_DIR = PROJECT_ROOT / "data" / "seeds"
 UPLOADS_DIR = PROJECT_ROOT / "data" / "uploads"
 DEFAULT_DATASET_PATH = SEEDS_DIR / "primebet_players_clean.csv"
+BUNDLED_DEFAULT_DATASET_PATH = PROJECT_ROOT / "assets" / "seeds" / "primebet_players_clean.csv.gz"
 DEFAULT_MODELS_DIR = PROJECT_ROOT / "models"
 
 
@@ -50,6 +51,9 @@ def resolve_tenant_dataset_path(tenant_slug: str) -> Path:
 
     if clean_slug in {"plateforme-bet-1", "primebet"} and DEFAULT_DATASET_PATH.exists():
         return DEFAULT_DATASET_PATH
+
+    if clean_slug in {"plateforme-bet-1", "primebet"} and BUNDLED_DEFAULT_DATASET_PATH.exists():
+        return BUNDLED_DEFAULT_DATASET_PATH
 
     raise CollectorError(
         f"Aucun dataset joueur configuré pour '{clean_slug}'. "
@@ -608,3 +612,156 @@ def export_churn_targets_csv(
 
     filename = f"{tenant['slug']}_{cat_slug}.csv"
     return buf.getvalue().encode("utf-8-sig"), filename
+
+
+def record_dataset_upload(
+    db_target: str | Path,
+    tenant_slug: str,
+    *,
+    filename: str,
+    file_size_bytes: int,
+    rows_imported: int,
+    profiles_synced: int,
+    source_kind: str = "manual_csv",
+    churn_status: str = "training",
+    uploaded_by_email: str | None = None,
+) -> str:
+    """Enregistre une entrée d'historique pour chaque dataset importé ou chargé par défaut."""
+    upload_id = f"upl_{uuid.uuid4().hex[:12]}"
+    now_iso = _utc_now_iso()
+    with get_connection(db_target) as conn:
+        tenant = _resolve_tenant(conn, tenant_slug)
+        conn.execute(
+            """
+            INSERT INTO dataset_uploads (
+                id, tenant_id, filename, file_size_bytes, rows_imported,
+                profiles_synced, source_kind, churn_status, uploaded_by_email, uploaded_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                upload_id,
+                tenant["id"],
+                (filename or "players.csv").strip()[:180],
+                max(0, int(file_size_bytes)),
+                max(0, int(rows_imported)),
+                max(0, int(profiles_synced)),
+                source_kind,
+                churn_status,
+                uploaded_by_email,
+                now_iso,
+            ),
+        )
+        conn.commit()
+    return upload_id
+
+
+def update_dataset_upload_churn_status(
+    db_target: str | Path,
+    upload_id: str,
+    churn_status: str,
+) -> None:
+    """Met à jour le statut d'entraînement Churn associé à un import CSV."""
+    with get_connection(db_target) as conn:
+        conn.execute(
+            "UPDATE dataset_uploads SET churn_status = ? WHERE id = ?",
+            (churn_status, upload_id),
+        )
+        conn.commit()
+
+
+def list_dataset_uploads(
+    db_target: str | Path,
+    tenant_slug: str,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Retourne l'historique des derniers datasets importés pour une plateforme."""
+    with get_connection(db_target) as conn:
+        tenant = _resolve_tenant(conn, tenant_slug)
+        rows = conn.execute(
+            """
+            SELECT id, filename, file_size_bytes, rows_imported, profiles_synced,
+                   source_kind, churn_status, uploaded_by_email, uploaded_at_utc
+            FROM dataset_uploads
+            WHERE tenant_id = ?
+            ORDER BY uploaded_at_utc DESC
+            LIMIT ?
+            """,
+            (tenant["id"], max(1, min(50, int(limit)))),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def bootstrap_default_dataset_if_empty(
+    db_target: str | Path,
+    tenant_slug: str = "plateforme-bet-1",
+    models_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Charge le dataset initial embarqué et entraîne le modèle Churn si la base est vide."""
+    from app.agent.analyst import sync_tenant_player_profiles
+
+    clean_slug = tenant_slug.strip().lower()
+    with get_connection(db_target) as conn:
+        tenant = _resolve_tenant(conn, clean_slug)
+        tid = tenant["id"]
+        profiles_count = int(
+            conn.execute(
+                "SELECT COUNT(*) AS cnt FROM player_profiles WHERE tenant_id = ?",
+                (tid,),
+            ).fetchone()["cnt"]
+        )
+        models_count = int(
+            conn.execute(
+                "SELECT COUNT(*) AS cnt FROM model_registry WHERE tenant_id = ? AND is_production = 1",
+                (tid,),
+            ).fetchone()["cnt"]
+        )
+
+    if profiles_count > 0 and models_count > 0:
+        return {"status": "already_ready", "profiles_count": profiles_count, "models_count": models_count}
+
+    try:
+        dataset_path = resolve_tenant_dataset_path(clean_slug)
+    except CollectorError:
+        return {"status": "no_dataset_found"}
+
+    upload_id: str | None = None
+    synced = profiles_count
+    if profiles_count == 0:
+        synced = sync_tenant_player_profiles(
+            db_target,
+            clean_slug,
+            dataset_path=dataset_path,
+            force=False,
+        )
+        if synced > 0:
+            upload_id = record_dataset_upload(
+                db_target,
+                clean_slug,
+                filename="primebet_players_clean.csv",
+                file_size_bytes=dataset_path.stat().st_size if dataset_path.exists() else 0,
+                rows_imported=synced,
+                profiles_synced=synced,
+                source_kind="default_seed",
+                churn_status="training",
+                uploaded_by_email="system@kora.com",
+            )
+
+    if models_count == 0 and synced > 0:
+        try:
+            train_tenant_churn(
+                db_target,
+                clean_slug,
+                dataset_path=dataset_path,
+                models_dir=models_dir,
+            )
+            if upload_id:
+                update_dataset_upload_churn_status(db_target, upload_id, "ready")
+            return {"status": "bootstrapped", "profiles_synced": synced, "churn_trained": True, "upload_id": upload_id}
+        except Exception as exc:
+            if upload_id:
+                update_dataset_upload_churn_status(db_target, upload_id, "failed")
+            return {"status": "profiles_only", "profiles_synced": synced, "churn_trained": False, "error": str(exc)}
+
+    if upload_id and models_count > 0:
+        update_dataset_upload_churn_status(db_target, upload_id, "ready")
+    return {"status": "profiles_synced", "profiles_synced": synced, "churn_trained": models_count > 0}

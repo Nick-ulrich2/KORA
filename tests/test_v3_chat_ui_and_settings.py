@@ -987,6 +987,50 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertEqual(ev2["final_report_status"], "ready")
         self.assertIn("USD", ev2["final_report_text"])
 
+    def test_default_seed_bootstrap_and_dataset_upload_history(self) -> None:
+        from app.services.churn_service import (
+            BUNDLED_DEFAULT_DATASET_PATH,
+            bootstrap_default_dataset_if_empty,
+            list_dataset_uploads,
+            resolve_tenant_dataset_path,
+        )
+
+        # 1. Le dataset compressé embarqué existe bien et sert de repli pour plateforme-bet-1
+        self.assertTrue(BUNDLED_DEFAULT_DATASET_PATH.exists())
+        self.assertTrue(resolve_tenant_dataset_path("plateforme-bet-1").exists())
+
+        # 2. Bootstrap automatique sur une base fraîche -> crée l'entrée default_seed et entraîne le modèle
+        boot1 = bootstrap_default_dataset_if_empty(self.db_url, "plateforme-bet-1", models_dir=self.models_dir)
+        self.assertEqual(boot1["status"], "bootstrapped", boot1)
+        self.assertTrue(boot1["churn_trained"])
+
+        history_after_boot = list_dataset_uploads(self.db_url, "plateforme-bet-1")
+        self.assertEqual(len(history_after_boot), 1)
+        self.assertEqual(history_after_boot[0]["source_kind"], "default_seed")
+        self.assertEqual(history_after_boot[0]["churn_status"], "ready")
+
+        # 3. Un second appel ne réécrase jamais les données déjà présentes
+        boot2 = bootstrap_default_dataset_if_empty(self.db_url, "plateforme-bet-1", models_dir=self.models_dir)
+        self.assertEqual(boot2["status"], "already_ready")
+
+        # 4. Un import CSV via l'API ajoute une entrée manual_csv visible dans GET /settings
+        login = self._login("admin@kora.com", "admin123456789")
+        headers = {"Authorization": f"Bearer {login['access_token']}"}
+        up_resp = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/settings/upload-csv",
+            files={"file": ("nouveau_lot.csv", self.csv_path.read_bytes(), "text/csv")},
+            headers=headers,
+        )
+        self.assertEqual(up_resp.status_code, 200, up_resp.text)
+        self.assertTrue(up_resp.json()["upload_id"])
+
+        settings_resp = self.client.get("/api/v1/workspace/plateforme-bet-1/settings", headers=headers)
+        self.assertEqual(settings_resp.status_code, 200)
+        uploads = settings_resp.json()["data_source"]["upload_history"]
+        self.assertGreaterEqual(len(uploads), 2)
+        self.assertEqual(uploads[0]["filename"], "nouveau_lot.csv")
+        self.assertEqual(uploads[0]["source_kind"], "manual_csv")
+
 
 if __name__ == "__main__":
     unittest.main()

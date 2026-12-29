@@ -66,6 +66,8 @@ export function SettingsView({
   const [connStatus, setConnStatus] = useState<{ text: string; err: boolean } | null>(null);
   const [testingCamp, setTestingCamp] = useState(false);
   const [campStatus, setCampStatus] = useState<{ text: string; err: boolean } | null>(null);
+  const [uploadingCsv, setUploadingCsv] = useState(false);
+  const [uploadingFileName, setUploadingFileName] = useState("");
   const [logoTick, setLogoTick] = useState(0);
 
   useEffect(() => {
@@ -246,14 +248,31 @@ export function SettingsView({
   const handleUploadCsv = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     if (!file) return;
+    setUploadingCsv(true);
+    setUploadingFileName(file.name);
     const fd = new FormData();
     fd.append("file", file);
     try {
-      await apiFetch(`/api/v1/workspace/${activeSlug}/settings/upload-csv`, { method: "POST", body: fd }, onUnauthorized);
+      const res = await apiFetch<{ profiles_synced?: number }>(
+        `/api/v1/workspace/${activeSlug}/settings/upload-csv`,
+        { method: "POST", body: fd },
+        onUnauthorized
+      );
       await onReloadSettings();
-      onToast(tr(lang, "toast_csv_saved"));
+      const countText =
+        res.profiles_synced !== undefined
+          ? ` (${res.profiles_synced.toLocaleString(lang === "en" ? "en-US" : "fr-FR")} ${
+              lang === "en" ? "players" : "joueurs"
+            })`
+          : "";
+      onToast(`${tr(lang, "toast_csv_saved")}${countText}`);
+      window.setTimeout(() => void onReloadSettings(), 8000);
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Erreur", true);
+    } finally {
+      setUploadingCsv(false);
+      setUploadingFileName("");
+      ev.target.value = "";
     }
   };
 
@@ -467,13 +486,86 @@ export function SettingsView({
 
           {sourceType === "csv" && (
             <div className="src-panel">
-              <label className="dropzone tall">
-                <input type="file" accept=".csv" hidden onChange={handleUploadCsv} />
-                <FileUp size={16} />
-                <span>{tr(lang, "import_csv_btn")}</span>
+              <label className={`dropzone tall ${uploadingCsv ? "is-uploading" : ""}`}>
+                <input
+                  type="file"
+                  accept=".csv"
+                  hidden
+                  disabled={uploadingCsv}
+                  onChange={handleUploadCsv}
+                />
+                {uploadingCsv ? (
+                  <>
+                    <div className="upload-anim-head">
+                      <span className="doherty-spinner" />
+                      <span>{tr(lang, "csv_uploading")}</span>
+                    </div>
+                    <div className="upload-anim-sub">
+                      {`${uploadingFileName} · ${tr(lang, "csv_uploading_sub")}`}
+                    </div>
+                    <div className="upload-progress-track" role="progressbar" aria-label={tr(lang, "csv_uploading")}>
+                      <div className="upload-progress-indeterminate" />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <FileUp size={16} />
+                    <span>{tr(lang, "import_csv_btn")}</span>
+                  </>
+                )}
               </label>
             </div>
           )}
+
+          <div className="upload-history-box">
+            <div className="upload-history-title">{tr(lang, "upload_history_title")}</div>
+            {(settings?.data_source.upload_history || []).length === 0 ? (
+              <div className="upload-history-empty">{tr(lang, "upload_history_empty")}</div>
+            ) : (
+              <div className="upload-history-list">
+                {(settings?.data_source.upload_history || []).map((item) => {
+                  const dt = new Date(item.uploaded_at_utc);
+                  const dateLabel = Number.isNaN(dt.getTime())
+                    ? item.uploaded_at_utc.slice(0, 16)
+                    : dt.toLocaleString(isEn ? "en-US" : "fr-FR", {
+                        day: "2-digit",
+                        month: "2-digit",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      });
+                  const statusText =
+                    item.churn_status === "ready"
+                      ? tr(lang, "upload_churn_ready")
+                      : item.churn_status === "failed"
+                      ? tr(lang, "upload_churn_failed")
+                      : tr(lang, "upload_churn_training");
+                  return (
+                    <div key={item.id} className="upload-history-row">
+                      <div className="upload-history-main">
+                        <span className="upload-history-name">{item.filename}</span>
+                        <span className="upload-history-meta">
+                          {`${dateLabel} · ${Number(item.profiles_synced || 0).toLocaleString(
+                            isEn ? "en-US" : "fr-FR"
+                          )} ${isEn ? "players" : "joueurs"}`}
+                        </span>
+                      </div>
+                      <div className="upload-history-badges">
+                        <span className="upload-badge">
+                          {item.source_kind === "default_seed"
+                            ? tr(lang, "upload_source_default")
+                            : tr(lang, "upload_source_manual")}
+                        </span>
+                        <span className={`upload-badge ${item.churn_status}`}>
+                          {statusText}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <div className="card-foot-row">
             <div className="test-inline">
