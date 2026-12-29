@@ -244,10 +244,12 @@ def build_campaigns_router(app_runtime: AppRuntime) -> APIRouter:
         else:
             media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
+        headers = {"Cache-Control": "private, max-age=86400"} if file_kind == "poster" else None
         return FileResponse(
             path=export_file_path,
             media_type=media_type,
             filename=export_file_path.name,
+            headers=headers,
         )
 
     @router.get("/api/v1/workspace/{slug}/campaigns/{campaign_id}/pdf")

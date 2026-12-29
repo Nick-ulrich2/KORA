@@ -84,6 +84,7 @@ export function CampaignsView({
   const [readyPack, setReadyPack] = useState<{
     cached: boolean;
     deliverables: Deliverables;
+    posterTs: number;
   } | null>(null);
   const [sendingPackMail, setSendingPackMail] = useState(false);
 
@@ -155,7 +156,7 @@ export function CampaignsView({
           setFinishingProgress(false);
         }, 420);
       }
-      setReadyPack({ cached: res.cached, deliverables: res.deliverables });
+      setReadyPack({ cached: res.cached, deliverables: res.deliverables, posterTs: Date.now() });
       if (res.campaign_item) {
         const currentItems = payload?.campaigns || [];
         const updatedList = [
@@ -426,11 +427,15 @@ export function CampaignsView({
               className="ready-preview-poster"
               onClick={(e) => {
                 setLightboxOrigin(e.currentTarget.getBoundingClientRect());
-                setLightboxSrc(`${readyPack.deliverables.poster_url}?t=${Date.now()}`);
+                setLightboxSrc(`${readyPack.deliverables.poster_url}?t=${readyPack.posterTs}`);
               }}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`${readyPack.deliverables.poster_url}?t=${Date.now()}`} alt={readyPack.deliverables.title} />
+              <img
+                src={`${readyPack.deliverables.poster_url}?t=${readyPack.posterTs}`}
+                alt={readyPack.deliverables.title}
+                decoding="async"
+              />
             </div>
             <div className="ready-preview-body">
               <h3>{readyPack.deliverables.title}</h3>
@@ -594,7 +599,7 @@ export function CampaignsView({
                 }}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={cmp.poster_url} alt={cmp.title} loading="lazy" />
+                <img src={cmp.poster_url} alt={cmp.title} loading="lazy" decoding="async" />
               </div>
 
               <div className="campaign-body">

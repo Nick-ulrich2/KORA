@@ -21,17 +21,16 @@ import html
 import io
 import json
 import logging
+import os
 import re
 import secrets
+import shutil
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from google import genai
-from google.genai import types
 from PIL import Image
-from playwright.sync_api import sync_playwright
 
 from app.ai.schemas import MarketingBriefV2
 from app.core.config import PROJECT_ROOT, Settings, get_settings
@@ -74,7 +73,12 @@ _SYSTEM_BROWSER_CANDIDATES: tuple[str, ...] = (
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
 )
+_PLAYWRIGHT_AVAILABLE_CACHE: bool | None = None
 
 _IMAGE_MODELS: tuple[str, ...] = (
     "gemini-3.1-flash-image",
@@ -261,7 +265,37 @@ def _find_browser_executable() -> str | None:
     for candidate in _SYSTEM_BROWSER_CANDIDATES:
         if Path(candidate).exists():
             return candidate
+    for cmd in ("chromium", "chromium-browser", "google-chrome", "msedge"):
+        found = shutil.which(cmd)
+        if found:
+            return found
     return None
+
+
+def _has_playwright_browser() -> bool:
+    """Vérifie sans lancer Node.js si un navigateur Chromium utilisable existe."""
+    global _PLAYWRIGHT_AVAILABLE_CACHE
+    if os.getenv("DISABLE_PLAYWRIGHT_POSTERS", "").strip().lower() in {"1", "true", "yes"}:
+        return False
+    if _PLAYWRIGHT_AVAILABLE_CACHE is not None:
+        return _PLAYWRIGHT_AVAILABLE_CACHE
+    if _find_browser_executable() is not None:
+        _PLAYWRIGHT_AVAILABLE_CACHE = True
+        return True
+    cache_roots = [
+        Path(os.getenv("PLAYWRIGHT_BROWSERS_PATH", "")).expanduser()
+        if os.getenv("PLAYWRIGHT_BROWSERS_PATH")
+        else None,
+        Path.home() / ".cache" / "ms-playwright",
+        Path.home() / "AppData" / "Local" / "ms-playwright",
+    ]
+    for root in cache_roots:
+        if root is not None and root.exists():
+            if any(root.glob("chromium*")):
+                _PLAYWRIGHT_AVAILABLE_CACHE = True
+                return True
+    _PLAYWRIGHT_AVAILABLE_CACHE = False
+    return False
 
 
 def _load_recent_ai_files(cache_dir: Path) -> list[str]:
@@ -350,6 +384,9 @@ def generate_ai_sport_backdrop(
     )
 
     try:
+        from google import genai
+        from google.genai import types
+
         resolved_cache.mkdir(parents=True, exist_ok=True)
         client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=20000))
         for model_name in _IMAGE_MODELS:
@@ -1074,6 +1111,10 @@ def _render_agency_html(
 
 
 def render_html_to_png(html_doc: str, width: int, height: int, output_path: Path) -> Path:
+    if not _has_playwright_browser():
+        raise RuntimeError("Chromium absent ou désactivé (repli Pillow direct sans Node.js).")
+    from playwright.sync_api import sync_playwright
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     exec_path = _find_browser_executable()
     with sync_playwright() as p:

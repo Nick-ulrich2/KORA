@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import PROJECT_ROOT, normalize_database_url
+from app.core.memory import reclaim_memory
 from app.db.database import get_connection
 from app.services.collector_service import CollectorError
 
@@ -220,7 +221,7 @@ def train_tenant_churn(
             conn.execute(f"{insert_prefix} {values_sql}", flat_params)
         conn.commit()
 
-    gc.collect()
+    reclaim_memory()
     return {
         "tenant_slug": slug,
         "model_id": model_id,

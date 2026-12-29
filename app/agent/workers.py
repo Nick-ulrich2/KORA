@@ -10,8 +10,6 @@ import logging
 from pathlib import Path
 from typing import Any, Callable
 
-from PIL import Image
-
 from app.agent.contracts import (
     AgentRunRequest,
     ChurnIntelReport,
@@ -236,6 +234,8 @@ def run_critic_qa_agent(
     poster_valid_img = False
     if poster_exists:
         try:
+            from PIL import Image
+
             with Image.open(poster_path) as im:
                 w, h = im.size
                 poster_valid_img = w >= 600 and h >= 600

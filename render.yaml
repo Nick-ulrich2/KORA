@@ -17,6 +17,8 @@ services:
         value: "1"
       - key: ENABLE_STARTUP_PREWARM
         value: "false"
+      - key: DISABLE_PLAYWRIGHT_POSTERS
+        value: "true"
       - key: APP_ENV
         value: production
       - key: TRUSTED_PROXY

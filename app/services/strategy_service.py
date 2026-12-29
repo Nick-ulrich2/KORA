@@ -13,10 +13,10 @@ CONTEXTE DANS LE PROJET :
 from __future__ import annotations
 
 import base64
-import gc
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -24,9 +24,6 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 from app.ai.client import generate_structured_output
-from app.ai.excel_exporter import export_targets_to_excel
-from app.ai.pdf_exporter import export_brief_to_pdf
-from app.ai.poster_exporter import export_campaign_poster
 from app.ai.schemas import (
     CampaignGenerateRequest,
     CampaignKPIs,
@@ -36,6 +33,7 @@ from app.ai.schemas import (
     SmsCampaignDraft,
 )
 from app.core.config import PROJECT_ROOT, Settings, get_settings
+from app.core.memory import reclaim_memory
 from app.db.database import get_connection
 from app.services.churn_service import fetch_all_churn_targets, get_churn_summary
 from app.services.collector_service import (
@@ -45,6 +43,7 @@ from app.services.collector_service import (
 )
 
 EXPORTS_DIR = PROJECT_ROOT / "data" / "exports"
+_EXPORT_GEN_LOCK = threading.Lock()
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """
@@ -570,29 +569,32 @@ Rédige le MarketingBriefV2 complet pour cette enseigne :
         "sms_meta": sms_meta,
         "language": req.language,
     }
-    export_brief_to_pdf(brief=brief, output_path=pdf_path, brand_meta=tenant, kpi_meta=kpi_meta)
-
-    export_targets_to_excel(
-        targets=export_rows,
-        output_path=excel_path,
-        brand_meta=tenant,
-        summary_stats=kpi_meta,
-    )
+    from app.ai.excel_exporter import export_targets_to_excel
+    from app.ai.pdf_exporter import export_brief_to_pdf
+    from app.ai.poster_exporter import export_campaign_poster
 
     lead_match_raw = chosen_match if chosen_match is not None else (matches[0] if matches else None)
-    export_campaign_poster(
-        brief=brief,
-        output_path=poster_path,
-        brand_meta=tenant,
-        featured_match_raw=lead_match_raw,
-        featured_matches_raw=matches[:3],
-        kpi_meta=kpi_meta,
-        promo_note=(req.promo_note or ""),
-        enable_ai_backdrop=(generator_fn is None),
-        settings=settings or get_settings(),
-        layout_override=poster_layout_override,
-        palette_override=poster_palette_override,
-    )
+    with _EXPORT_GEN_LOCK:
+        export_brief_to_pdf(brief=brief, output_path=pdf_path, brand_meta=tenant, kpi_meta=kpi_meta)
+        export_targets_to_excel(
+            targets=export_rows,
+            output_path=excel_path,
+            brand_meta=tenant,
+            summary_stats=kpi_meta,
+        )
+        export_campaign_poster(
+            brief=brief,
+            output_path=poster_path,
+            brand_meta=tenant,
+            featured_match_raw=lead_match_raw,
+            featured_matches_raw=matches[:3],
+            kpi_meta=kpi_meta,
+            promo_note=(req.promo_note or ""),
+            enable_ai_backdrop=(generator_fn is None),
+            settings=settings or get_settings(),
+            layout_override=poster_layout_override,
+            palette_override=poster_palette_override,
+        )
     _prune_old_exports(out_dir, max_age_days=30)
 
     campaign_id = f"cmp_{uuid.uuid4().hex[:12]}"
@@ -637,7 +639,7 @@ Rédige le MarketingBriefV2 complet pour cette enseigne :
         )
         conn.commit()
 
-    gc.collect()
+    reclaim_memory()
     return {
         "campaign_id": campaign_id,
         "tenant_slug": clean_slug,
@@ -755,121 +757,144 @@ def get_campaign_export_path(
             file_path = fallback_dir / f"{campaign_id}{ext}"
 
     if kind == "poster":
-        stored_b64 = row_dict.get("poster_b64")
-        if stored_b64:
+        with _EXPORT_GEN_LOCK:
+            if file_path.exists():
+                return file_path
+
+            stored_b64 = row_dict.get("poster_b64")
+            if stored_b64:
+                try:
+                    file_path.write_bytes(base64.b64decode(stored_b64))
+                    return file_path
+                except Exception:
+                    logger.warning("Décodage poster_b64 échoué pour %s — régénération.", campaign_id)
+
+            # Ancienne campagne sans poster_b64 : régénération sérialisée puis mise en cache en base.
             try:
-                file_path.write_bytes(base64.b64decode(stored_b64))
-                return file_path
-            except Exception:
-                logger.warning("Décodage poster_b64 échoué pour %s — régénération.", campaign_id)
+                from app.ai.poster_exporter import export_campaign_poster
 
-        # Ancienne campagne sans poster_b64 : régénération propre puis mise en cache en base.
-        try:
-            brief_data = blob.get("brief") or {}
-            if brief_data:
-                brief = MarketingBriefV2.model_validate(brief_data)
-            else:
-                sms_txt = str(row_dict.get("sms_text") or "")
-                title_txt = str(row_dict.get("title") or "Match phare")
-                brief = MarketingBriefV2(
-                    brief_title=title_txt,
-                    brand_name=str(tenant_dict.get("name") or "Plateforme"),
-                    target_segment=str(row_dict.get("target_segment") or "Tous les profils"),
-                    eligible_critical_players=int(blob.get("exported_targets_count") or 0),
-                    responsible_gambling_excluded_count=0,
-                    recommended_lever="Réactivation Match Phare & Rétention",
-                    campaign_objective=sms_txt or "Réactiver les joueurs à risque",
-                    mechanics=["Relance SMS ciblée hors Jeu Responsable"],
-                    local_payment_integration=json.loads(tenant_dict.get("payment_methods_json") or "[]") or ["Mobile Money"],
-                    operational_instructions=["Vérifier le SMS et diffuser la campagne"],
-                    compliance_guardrails=["Exclure les comptes Jeu Responsable (18+)"],
-                    featured_matches=[
-                        MatchRecommendation(
-                            match_label=title_txt,
-                            competition="Sport",
-                            kickoff_time_utc=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-                            suggested_odds_angle="Match phare du moment",
-                            campaign_hook=sms_txt[:180] or "Ne manquez pas le grand rendez-vous",
-                        )
-                    ],
-                    sms_draft=SmsCampaignDraft(
-                        sms_text=sms_txt[:460] or "Découvrez le match du moment sur notre plateforme. 18+",
-                        target_url=str(row_dict.get("sms_target_url") or ""),
-                        featured_match=title_txt,
-                    ),
-                    kpis=CampaignKPIs(
-                        primary_metric="Taux de réactivation 14j",
-                        target_horizon_days=14,
-                        success_criteria=["Hausse des mises sur les 14 prochains jours"],
-                    ),
-                    poster_copy=PosterCreativeCopy(
-                        headline=title_txt[:80],
-                        subline=sms_txt[:150],
-                        cta_label="PARIER MAINTENANT",
-                    ),
-                )
-            kpi_meta = blob.get("kpi_meta") or {"language": "fr", "target_segment": brief.target_segment}
-            export_campaign_poster(
-                brief=brief,
-                output_path=file_path,
-                brand_meta=tenant_dict,
-                featured_match_raw=None,
-                featured_matches_raw=[],
-                kpi_meta=kpi_meta,
-                promo_note="",
-                enable_ai_backdrop=False,
-                settings=get_settings(),
-            )
-            if file_path.exists():
-                regen_b64 = base64.b64encode(file_path.read_bytes()).decode("ascii")
-                with get_connection(db_target) as conn:
-                    conn.execute(
-                        "UPDATE campaigns SET poster_b64 = ?, banner_image_path = ? WHERE id = ?",
-                        (regen_b64, str(file_path), campaign_id),
+                brief_data = blob.get("brief") or {}
+                if brief_data:
+                    brief = MarketingBriefV2.model_validate(brief_data)
+                else:
+                    sms_txt = str(row_dict.get("sms_text") or "")
+                    title_txt = str(row_dict.get("title") or "Match phare")
+                    brief = MarketingBriefV2(
+                        brief_title=title_txt,
+                        brand_name=str(tenant_dict.get("name") or "Plateforme"),
+                        target_segment=str(row_dict.get("target_segment") or "Tous les profils"),
+                        eligible_critical_players=int(blob.get("exported_targets_count") or 0),
+                        responsible_gambling_excluded_count=0,
+                        recommended_lever="Réactivation Match Phare & Rétention",
+                        campaign_objective=sms_txt or "Réactiver les joueurs à risque",
+                        mechanics=["Relance SMS ciblée hors Jeu Responsable"],
+                        local_payment_integration=json.loads(tenant_dict.get("payment_methods_json") or "[]") or ["Mobile Money"],
+                        operational_instructions=["Vérifier le SMS et diffuser la campagne"],
+                        compliance_guardrails=["Exclure les comptes Jeu Responsable (18+)"],
+                        featured_matches=[
+                            MatchRecommendation(
+                                match_label=title_txt,
+                                competition="Sport",
+                                kickoff_time_utc=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                                suggested_odds_angle="Match phare du moment",
+                                campaign_hook=sms_txt[:180] or "Ne manquez pas le grand rendez-vous",
+                            )
+                        ],
+                        sms_draft=SmsCampaignDraft(
+                            sms_text=sms_txt[:460] or "Découvrez le match du moment sur notre plateforme. 18+",
+                            target_url=str(row_dict.get("sms_target_url") or ""),
+                            featured_match=title_txt,
+                        ),
+                        kpis=CampaignKPIs(
+                            primary_metric="Taux de réactivation 14j",
+                            target_horizon_days=14,
+                            success_criteria=["Hausse des mises sur les 14 prochains jours"],
+                        ),
+                        poster_copy=PosterCreativeCopy(
+                            headline=title_txt[:80],
+                            subline=sms_txt[:150],
+                            cta_label="PARIER MAINTENANT",
+                        ),
                     )
-                    conn.commit()
-                return file_path
-        except Exception:
-            logger.exception("Régénération affiche impossible pour %s", campaign_id)
-
-    elif kind == "excel":
-        try:
-            kpi_meta = blob.get("kpi_meta") or {}
-            seg = str(row_dict.get("target_segment") or "Tous les profils")
-            persona_filter = None if seg.lower().startswith("tous") else seg
-            targets = fetch_all_churn_targets(
-                db_target,
-                clean_slug,
-                exclude_rg=True,
-                risk_level=kpi_meta.get("risk_scope") or "at_risk",
-                persona=persona_filter,
-            )
-            export_targets_to_excel(
-                targets=targets,
-                output_path=file_path,
-                brand_meta=tenant_dict,
-                summary_stats=kpi_meta,
-            )
-            if file_path.exists():
-                return file_path
-        except Exception:
-            logger.exception("Régénération Excel impossible pour %s", campaign_id)
-
-    elif kind == "pdf":
-        try:
-            brief_data = blob.get("brief") or {}
-            if brief_data:
-                brief = MarketingBriefV2.model_validate(brief_data)
-                export_brief_to_pdf(
+                kpi_meta = blob.get("kpi_meta") or {"language": "fr", "target_segment": brief.target_segment}
+                export_campaign_poster(
                     brief=brief,
                     output_path=file_path,
                     brand_meta=tenant_dict,
-                    kpi_meta=blob.get("kpi_meta") or {},
+                    featured_match_raw=None,
+                    featured_matches_raw=[],
+                    kpi_meta=kpi_meta,
+                    promo_note="",
+                    enable_ai_backdrop=False,
+                    settings=get_settings(),
+                )
+                if file_path.exists():
+                    regen_b64 = base64.b64encode(file_path.read_bytes()).decode("ascii")
+                    with get_connection(db_target) as conn:
+                        conn.execute(
+                            "UPDATE campaigns SET poster_b64 = ?, banner_image_path = ? WHERE id = ?",
+                            (regen_b64, str(file_path), campaign_id),
+                        )
+                        conn.commit()
+                    reclaim_memory()
+                    return file_path
+            except Exception:
+                logger.exception("Régénération affiche impossible pour %s", campaign_id)
+            finally:
+                reclaim_memory()
+
+    elif kind == "excel":
+        with _EXPORT_GEN_LOCK:
+            if file_path.exists():
+                return file_path
+            try:
+                from app.ai.excel_exporter import export_targets_to_excel
+
+                kpi_meta = blob.get("kpi_meta") or {}
+                seg = str(row_dict.get("target_segment") or "Tous les profils")
+                persona_filter = None if seg.lower().startswith("tous") else seg
+                targets = fetch_all_churn_targets(
+                    db_target,
+                    clean_slug,
+                    exclude_rg=True,
+                    risk_level=kpi_meta.get("risk_scope") or "at_risk",
+                    persona=persona_filter,
+                )
+                export_targets_to_excel(
+                    targets=targets,
+                    output_path=file_path,
+                    brand_meta=tenant_dict,
+                    summary_stats=kpi_meta,
                 )
                 if file_path.exists():
                     return file_path
-        except Exception:
-            logger.exception("Régénération PDF impossible pour %s", campaign_id)
+            except Exception:
+                logger.exception("Régénération Excel impossible pour %s", campaign_id)
+            finally:
+                reclaim_memory()
+
+    elif kind == "pdf":
+        with _EXPORT_GEN_LOCK:
+            if file_path.exists():
+                return file_path
+            try:
+                from app.ai.pdf_exporter import export_brief_to_pdf
+
+                brief_data = blob.get("brief") or {}
+                if brief_data:
+                    brief = MarketingBriefV2.model_validate(brief_data)
+                    export_brief_to_pdf(
+                        brief=brief,
+                        output_path=file_path,
+                        brand_meta=tenant_dict,
+                        kpi_meta=blob.get("kpi_meta") or {},
+                    )
+                    if file_path.exists():
+                        return file_path
+            except Exception:
+                logger.exception("Régénération PDF impossible pour %s", campaign_id)
+            finally:
+                reclaim_memory()
 
     raise CollectorError(f"Fichier {kind.upper()} introuvable sur disque.", status_code=404)
 
@@ -928,8 +953,11 @@ def update_campaign_sms(
     pdf_path = Path(str(row["pdf_path"] or ""))
     if pdf_path and pdf_path.parent.exists() and brief_dict:
         try:
+            from app.ai.pdf_exporter import export_brief_to_pdf
+
             brief_obj = MarketingBriefV2(**brief_dict)
-            export_brief_to_pdf(brief=brief_obj, output_path=pdf_path, brand_meta=tenant, kpi_meta=kpi_meta)
+            with _EXPORT_GEN_LOCK:
+                export_brief_to_pdf(brief=brief_obj, output_path=pdf_path, brand_meta=tenant, kpi_meta=kpi_meta)
             pdf_updated = True
         except Exception as exc:
             logger.warning("Impossible de régénérer le PDF pour %s : %s", campaign_id, exc)

@@ -11,13 +11,14 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import Settings, get_settings
+
+if TYPE_CHECKING:
+    from google import genai
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -70,6 +71,9 @@ def _order_candidates_by_health(candidates: list[str]) -> list[str]:
 
 
 def _build_client(api_key: str, timeout_ms: int) -> genai.Client:
+    from google import genai
+    from google.genai import types
+
     return genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(timeout=timeout_ms),
@@ -100,6 +104,8 @@ def generate_structured_output(
 
     requested_models.append("gemini-3.5-flash-lite")
     requested_models.append("gemini-3.5-flash")
+
+    from google.genai import types
 
     models_to_try = _order_candidates_by_health(requested_models)[: max(1, int(max_models))]
 
@@ -175,6 +181,8 @@ def analyze_image_structured(
         raise RuntimeError("GEMINI_API_KEY manquante dans .env.")
     if not image_path.exists():
         raise FileNotFoundError(f"Image introuvable pour l'audit visuel : {image_path}")
+
+    from google.genai import types
 
     image_bytes = image_path.read_bytes()
     image_part = types.Part.from_bytes(data=image_bytes, mime_type="image/png")

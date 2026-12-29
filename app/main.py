@@ -15,9 +15,17 @@ CONTEXTE DANS LE PROJET :
 
 from __future__ import annotations
 
+import os
+
+# Plafonne les threads BLAS/OpenMP avant tout import natif (critique sur Render Free 512 Mo).
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
 import asyncio
 import logging
-import os
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress

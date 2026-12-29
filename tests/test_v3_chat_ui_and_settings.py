@@ -69,6 +69,12 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.csv_path = self.root / "players.csv"
         self.exports_dir = self.root / "exports"
         self.models_dir = self.root / "models"
+        self.uploads_dir = self.root / "uploads"
+        import app.services.churn_service as _churn_mod
+
+        prev_uploads_dir = _churn_mod.UPLOADS_DIR
+        _churn_mod.UPLOADS_DIR = self.uploads_dir
+        self.addCleanup(setattr, _churn_mod, "UPLOADS_DIR", prev_uploads_dir)
         _build_synthetic_players_csv(self.csv_path, n_unique=120)
 
         init_database(self.db_url)
