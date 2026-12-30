@@ -1,9 +1,11 @@
 "use client";
 
+import React from "react";
 import toast from "react-hot-toast";
 import Swal from "sweetalert2";
+import { Bell } from "lucide-react";
 
-/** Toasts réactifs Kora basés sur react-hot-toast (états loading -> success / error). */
+/** Toasts réactifs Kora basés sur react-hot-toast (états loading -> success / error / alerte). */
 export const koraToast = {
   success(message: string) {
     return toast.success(message, { className: "kora-toast kora-toast-ok" });
@@ -16,6 +18,53 @@ export const koraToast = {
   },
   loading(message: string) {
     return toast.loading(message, { className: "kora-toast kora-toast-loading" });
+  },
+  notification({
+    title,
+    message,
+    actionLabel,
+    onAction,
+  }: {
+    title: string;
+    message: string;
+    actionLabel: string;
+    onAction: () => void;
+  }) {
+    return toast.custom(
+      (t) =>
+        React.createElement(
+          "div",
+          {
+            className: `kora-notif-toast ${t.visible ? "is-in" : "is-out"}`,
+            role: "status",
+            "aria-live": "polite",
+          },
+          React.createElement(
+            "span",
+            { className: "kora-notif-toast-icon", "aria-hidden": true },
+            React.createElement(Bell, { size: 17 })
+          ),
+          React.createElement(
+            "div",
+            { className: "kora-notif-toast-copy" },
+            React.createElement("strong", null, title),
+            React.createElement("span", null, message)
+          ),
+          React.createElement(
+            "button",
+            {
+              type: "button",
+              className: "kora-notif-toast-btn",
+              onClick: () => {
+                toast.dismiss(t.id);
+                onAction();
+              },
+            },
+            actionLabel
+          )
+        ),
+      { duration: 6000, position: "top-right" }
+    );
   },
   dismiss(id?: string) {
     toast.dismiss(id);

@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Eye, EyeOff, Lock, Mail, Moon, ShieldCheck, Sun } from "lucide-react";
+import { ArrowLeft, ArrowRight, Eye, EyeOff, Lock, Mail, Moon, ShieldCheck, Sun } from "lucide-react";
 import { koraInfoModal } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
@@ -16,12 +16,14 @@ export function LoginView({
   theme,
   onToggleLang,
   onToggleTheme,
+  onBackHome,
   onAuthenticated,
 }: {
   lang: Lang;
   theme: Theme;
   onToggleLang: () => void;
   onToggleTheme: () => void;
+  onBackHome?: () => void;
   onAuthenticated: (user: UserOut) => void;
 }) {
   const [email, setEmail] = useState("");
@@ -101,6 +103,18 @@ export function LoginView({
             </div>
           </div>
           <div className="auth-topbar-controls">
+            {onBackHome && (
+              <button
+                type="button"
+                className="ctrl-pill"
+                onClick={onBackHome}
+                aria-label={tr(lang, "back_to_home")}
+                title={tr(lang, "back_to_home")}
+              >
+                <ArrowLeft size={13} />
+                <span>{tr(lang, "back_to_home")}</span>
+              </button>
+            )}
             <button type="button" className="ctrl-pill" onClick={onToggleLang} title="Langue">
               <span className={lang === "fr" ? "lang-active" : "lang-inactive"}>FR</span>
               <span className="sep">|</span>
