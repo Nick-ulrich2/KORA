@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { CalendarClock, FileUp, Menu, PanelLeft, Save, Trash2, Upload } from "lucide-react";
+import { Bell, CalendarClock, FileUp, Menu, PanelLeft, Save, Trash2, Upload } from "lucide-react";
 import { koraConfirm, koraToast } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { formatShortDay, tr } from "@/lib/i18n";
@@ -16,10 +16,13 @@ export function SettingsView({
   activeSlug,
   settings,
   planSummary,
+  unreadNotifications = 0,
+  notifPulse = false,
   leftCollapsed,
   contextFlash,
   onExpandLeft,
   onOpenMobileMenu,
+  onOpenNotifications,
   onOpenWizard,
   onDirtyChange,
   onSettingsUpdated,
@@ -33,10 +36,13 @@ export function SettingsView({
   activeSlug: string;
   settings: SettingsPayload | null;
   planSummary: PlanSummaryPayload | null;
+  unreadNotifications?: number;
+  notifPulse?: boolean;
   leftCollapsed: boolean;
   contextFlash?: boolean;
   onExpandLeft: () => void;
   onOpenMobileMenu: () => void;
+  onOpenNotifications?: () => void;
   onOpenWizard: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onSettingsUpdated?: (next: SettingsPayload) => void;
@@ -424,15 +430,28 @@ export function SettingsView({
   return (
     <main id="view-settings" className="settings-screen" ref={scrollRef}>
       <div className="mobile-page-topbar">
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onOpenMobileMenu}
-          aria-label={tr(lang, "open_menu")}
-        >
-          <Menu size={20} />
-        </button>
-        <HeaderBrandLogo showOnDesktop={false} />
+        <div className="mobile-topbar-left">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onOpenMobileMenu}
+            aria-label={tr(lang, "open_menu")}
+          >
+            <Menu size={20} />
+          </button>
+          <HeaderBrandLogo showOnDesktop={false} />
+        </div>
+        {onOpenNotifications && (
+          <button
+            type="button"
+            className={`icon-btn mobile-bell-btn ${notifPulse ? "bell-ring-anim" : ""}`}
+            onClick={onOpenNotifications}
+            aria-label={tr(lang, "menu_notifications")}
+          >
+            <Bell size={19} />
+            {unreadNotifications > 0 && <span className="notif-radar-dot" aria-hidden="true" />}
+          </button>
+        )}
       </div>
       <div className={`settings-header ${contextFlash ? "context-flash" : ""}`}>
         <div className="settings-title-wrap">

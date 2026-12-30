@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Menu, PanelLeft, Plus } from "lucide-react";
+import { Bell, Eye, EyeOff, Menu, PanelLeft, Plus } from "lucide-react";
 import { koraConfirm, koraToast } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
@@ -13,17 +13,23 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function UsersView({
   lang,
   currentUser,
+  unreadNotifications = 0,
+  notifPulse = false,
   leftCollapsed,
   onExpandLeft,
   onOpenMobileMenu,
+  onOpenNotifications,
   onToast,
   onUnauthorized,
 }: {
   lang: Lang;
   currentUser: UserOut;
+  unreadNotifications?: number;
+  notifPulse?: boolean;
   leftCollapsed: boolean;
   onExpandLeft: () => void;
   onOpenMobileMenu: () => void;
+  onOpenNotifications?: () => void;
   onToast: (msg: string, isError?: boolean) => void;
   onUnauthorized: () => void;
 }) {
@@ -205,15 +211,28 @@ export function UsersView({
   return (
     <main id="view-users" className="settings-screen" ref={scrollRef}>
       <div className="mobile-page-topbar">
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onOpenMobileMenu}
-          aria-label={tr(lang, "open_menu")}
-        >
-          <Menu size={20} />
-        </button>
-        <HeaderBrandLogo showOnDesktop={false} />
+        <div className="mobile-topbar-left">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onOpenMobileMenu}
+            aria-label={tr(lang, "open_menu")}
+          >
+            <Menu size={20} />
+          </button>
+          <HeaderBrandLogo showOnDesktop={false} />
+        </div>
+        {onOpenNotifications && (
+          <button
+            type="button"
+            className={`icon-btn mobile-bell-btn ${notifPulse ? "bell-ring-anim" : ""}`}
+            onClick={onOpenNotifications}
+            aria-label={tr(lang, "menu_notifications")}
+          >
+            <Bell size={19} />
+            {unreadNotifications > 0 && <span className="notif-radar-dot" aria-hidden="true" />}
+          </button>
+        )}
       </div>
       <div className="settings-header">
         <div className="settings-title-wrap">

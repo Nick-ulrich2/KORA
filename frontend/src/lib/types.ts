@@ -157,6 +157,15 @@ export interface ToastItem {
 
 export type CampaignLaunchStatus = "proposed" | "launched" | "not_launched";
 
+export type CampaignPageSection =
+  | "prepare"
+  | "goals"
+  | "proposed"
+  | "launched"
+  | "not_launched"
+  | "not_launched_justified"
+  | "not_launched_unjustified";
+
 export type CampaignFilterValue =
   | "all"
   | "proposed"

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  AlertCircle,
   Bell,
   CalendarClock,
   Check,
@@ -9,6 +10,7 @@ import {
   Download,
   Mail,
   Menu,
+  MessageSquareText,
   MessageSquareWarning,
   PanelLeft,
   RefreshCw,
@@ -19,10 +21,10 @@ import { koraToast } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { formatShortDay, tr } from "@/lib/i18n";
 import type {
-  CampaignFilterValue,
   CampaignLaunchStatus,
   CampaignListItem,
   CampaignListPayload,
+  CampaignPageSection,
   Deliverables,
   Lang,
   PlanSummaryPayload,
@@ -55,15 +57,17 @@ export function CampaignsView({
   activeSlug,
   planSummary,
   campaignsCache,
-  filter,
-  onFilterChange,
-  prepareTriggerNonce = 0,
+  section,
+  unreadNotifications = 0,
+  notifPulse = false,
+  onSectionChange,
   onCampaignsChange,
   onPlanSummaryChange,
   consumeFirstSessionCache,
   leftCollapsed,
   onExpandLeft,
   onOpenMobileMenu,
+  onOpenNotifications,
   onOpenWizard,
   onReloadPlan,
   onToast,
@@ -73,15 +77,17 @@ export function CampaignsView({
   activeSlug: string;
   planSummary: PlanSummaryPayload | null;
   campaignsCache: CampaignListPayload | null;
-  filter: CampaignFilterValue;
-  onFilterChange: (next: CampaignFilterValue) => void;
-  prepareTriggerNonce?: number;
+  section: CampaignPageSection;
+  unreadNotifications?: number;
+  notifPulse?: boolean;
+  onSectionChange: (next: CampaignPageSection) => void;
   onCampaignsChange: (next: CampaignListPayload) => void;
   onPlanSummaryChange: (next: PlanSummaryPayload) => void;
   consumeFirstSessionCache: (slug: string) => boolean;
   leftCollapsed: boolean;
   onExpandLeft: () => void;
   onOpenMobileMenu: () => void;
+  onOpenNotifications: () => void;
   onOpenWizard: () => void;
   onReloadPlan: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
@@ -90,7 +96,6 @@ export function CampaignsView({
   const [loading, setLoading] = useState(!campaignsCache);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [evaluating, setEvaluating] = useState(false);
-  const lastHandledNonceRef = React.useRef(0);
 
   const [preparing, setPreparing] = useState(false);
   const [prepareDone, setPrepareDone] = useState(false);
@@ -344,28 +349,8 @@ export function CampaignsView({
     }
   };
 
-  const handleMarkNotifRead = async (notificationId: string) => {
-    try {
-      await apiFetch(
-        `/api/v1/workspace/${activeSlug}/notifications/${notificationId}/read`,
-        { method: "POST" },
-        onUnauthorized
-      );
-      await onReloadPlan();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : "Erreur", true);
-    }
-  };
-
-  useEffect(() => {
-    if (prepareTriggerNonce > 0 && prepareTriggerNonce !== lastHandledNonceRef.current) {
-      lastHandledNonceRef.current = prepareTriggerNonce;
-      void handlePrepareNow();
-    }
-  }, [prepareTriggerNonce]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const activePlan = planSummary?.active_plan || null;
-  const unreadNotifs = (planSummary?.notifications || []).filter((n) => !n.is_read);
+  const recentPlans = (planSummary?.recent_plans || []).filter((p) => p.id !== activePlan?.id);
   const items = payload?.campaigns || [];
   const justifiedCount = items.filter(
     (c) => c.launch_status === "not_launched" && Boolean(c.not_launched_reason?.trim())
@@ -373,23 +358,62 @@ export function CampaignsView({
   const unjustifiedCount = items.filter(
     (c) => c.launch_status === "not_launched" && !c.not_launched_reason?.trim()
   ).length;
-  const isNotLaunchedTab =
-    filter === "not_launched" ||
-    filter === "not_launched_justified" ||
-    filter === "not_launched_unjustified";
-  const filtered =
-    filter === "all"
-      ? items
-      : filter === "not_launched_justified"
+
+  const pageMeta: Record<CampaignPageSection, { title: string; sub: string; empty: string }> = {
+    prepare: {
+      title: tr(lang, "camp_page_prepare_title"),
+      sub: tr(lang, "camp_page_prepare_sub"),
+      empty: "",
+    },
+    goals: {
+      title: tr(lang, "camp_page_goals_title"),
+      sub: tr(lang, "camp_page_goals_sub"),
+      empty: "",
+    },
+    proposed: {
+      title: tr(lang, "camp_page_proposed_title"),
+      sub: tr(lang, "camp_page_proposed_sub"),
+      empty: tr(lang, "camp_empty_proposed"),
+    },
+    launched: {
+      title: tr(lang, "camp_page_launched_title"),
+      sub: tr(lang, "camp_page_launched_sub"),
+      empty: tr(lang, "camp_empty_launched"),
+    },
+    not_launched: {
+      title: tr(lang, "camp_page_not_launched_title"),
+      sub: tr(lang, "camp_page_not_launched_sub"),
+      empty: tr(lang, "camp_empty_not_launched"),
+    },
+    not_launched_justified: {
+      title: tr(lang, "camp_page_justified_title"),
+      sub: tr(lang, "camp_page_justified_sub"),
+      empty: tr(lang, "camp_empty_justified"),
+    },
+    not_launched_unjustified: {
+      title: tr(lang, "camp_page_unjustified_title"),
+      sub: tr(lang, "camp_page_unjustified_sub"),
+      empty: tr(lang, "camp_empty_unjustified"),
+    },
+  };
+
+  const listItems =
+    section === "proposed"
+      ? items.filter((c) => c.launch_status === "proposed")
+      : section === "launched"
+      ? items.filter((c) => c.launch_status === "launched")
+      : section === "not_launched"
+      ? items.filter((c) => c.launch_status === "not_launched")
+      : section === "not_launched_justified"
       ? items.filter(
           (c) => c.launch_status === "not_launched" && Boolean(c.not_launched_reason?.trim())
         )
-      : filter === "not_launched_unjustified"
+      : section === "not_launched_unjustified"
       ? items.filter(
           (c) => c.launch_status === "not_launched" && !c.not_launched_reason?.trim()
         )
-      : items.filter((c) => c.launch_status === filter);
-  const counts = payload?.counts || { proposed: 0, launched: 0, not_launched: 0 };
+      : [];
+
   const quickReasons = lang === "en" ? QUICK_REASONS_EN : QUICK_REASONS_FR;
 
   const fmtDate = (iso?: string | null) => {
@@ -416,16 +440,28 @@ export function CampaignsView({
   return (
     <main id="view-campaigns" className="settings-screen" ref={scrollRef}>
       <div className="mobile-page-topbar">
+        <div className="mobile-topbar-left">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onOpenMobileMenu}
+            aria-label={tr(lang, "open_menu")}
+          >
+            <Menu size={20} />
+          </button>
+          <HeaderBrandLogo showOnDesktop={false} />
+        </div>
         <button
           type="button"
-          className="icon-btn"
-          onClick={onOpenMobileMenu}
-          aria-label={tr(lang, "open_menu")}
+          className={`icon-btn mobile-bell-btn ${notifPulse ? "bell-ring-anim" : ""}`}
+          onClick={onOpenNotifications}
+          aria-label={tr(lang, "menu_notifications")}
         >
-          <Menu size={20} />
+          <Bell size={19} />
+          {unreadNotifications > 0 && <span className="notif-radar-dot" aria-hidden="true" />}
         </button>
-        <HeaderBrandLogo showOnDesktop={false} />
       </div>
+
       <div
         className="pull-refresh-slot"
         style={{
@@ -449,6 +485,7 @@ export function CampaignsView({
           </span>
         </div>
       </div>
+
       <div className="settings-header">
         <div className="settings-title-wrap">
           {leftCollapsed && (
@@ -465,340 +502,381 @@ export function CampaignsView({
             <HeaderBrandLogo showOnDesktop={leftCollapsed} />
           </div>
           <div>
-            <h1>{tr(lang, "campaigns_title")}</h1>
-            <p>{tr(lang, "campaigns_subtitle")}</p>
+            <h1>{pageMeta[section].title}</h1>
+            <p>{pageMeta[section].sub}</p>
           </div>
         </div>
         <div className="campaigns-header-actions">
-          <ActionButton
-            type="button"
-            id="prepare-campaign-now-btn"
-            variant="primary"
-            size="sm"
-            status={preparing ? "loading" : prepareDone ? "done" : "idle"}
-            doneLabel={tr(lang, "prog_done")}
-            icon={<Sparkles size={14} />}
-            onClick={() => void handlePrepareNow()}
-          >
-            {tr(lang, "prepare_campaign_now")}
-          </ActionButton>
-          <ActionButton
-            type="button"
-            variant="outline"
-            size="sm"
-            icon={<CalendarClock size={14} />}
-            onClick={onOpenWizard}
-          >
-            {activePlan ? tr(lang, "plan_new_goal") : tr(lang, "plan_open_wizard")}
-          </ActionButton>
-        </div>
-      </div>
-
-      <CampaignProgressBar
-        active={showProgress}
-        finishing={finishingProgress}
-        title={tr(lang, "prog_title")}
-        stages={progressStages}
-        doneLabel={tr(lang, "prog_done")}
-      />
-
-      {readyPack && (
-        <section className="campaign-ready-preview mask-reveal" aria-label={tr(lang, "ready_pack_title")}>
-          <div className="ready-preview-head">
-            <div className="ready-preview-title-row">
-              <strong>{tr(lang, "ready_pack_title")}</strong>
-              <span className="campaign-status-badge launched">
-                {readyPack.cached ? tr(lang, "ready_pack_cached_tag") : tr(lang, "ready_pack_fresh_tag")}
-              </span>
-            </div>
-            <button
+          {section === "goals" ? (
+            <ActionButton
               type="button"
-              className="icon-btn"
-              aria-label={tr(lang, "close")}
-              onClick={() => setReadyPack(null)}
+              variant="primary"
+              size="sm"
+              icon={<CalendarClock size={14} />}
+              onClick={onOpenWizard}
             >
-              <X size={16} />
-            </button>
-          </div>
-          <div className="ready-preview-grid">
-            <div
-              className="ready-preview-poster"
-              onClick={(e) => {
-                setLightboxOrigin(e.currentTarget.getBoundingClientRect());
-                setLightboxSrc(`${readyPack.deliverables.poster_url}?t=${readyPack.posterTs}`);
+              {activePlan ? tr(lang, "plan_new_goal") : tr(lang, "plan_open_wizard")}
+            </ActionButton>
+          ) : (
+            <ActionButton
+              type="button"
+              id="prepare-campaign-now-btn"
+              variant="primary"
+              size="sm"
+              status={preparing ? "loading" : prepareDone ? "done" : "idle"}
+              doneLabel={tr(lang, "prog_done")}
+              icon={<Sparkles size={14} />}
+              onClick={() => {
+                if (section !== "prepare") onSectionChange("prepare");
+                void handlePrepareNow();
               }}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={`${readyPack.deliverables.poster_url}?t=${readyPack.posterTs}`}
-                alt={readyPack.deliverables.title}
-                decoding="async"
-              />
-            </div>
-            <div className="ready-preview-body">
-              <h3>{readyPack.deliverables.title}</h3>
-              <p className="campaign-sms-preview">{readyPack.deliverables.sms_text}</p>
-              <div className="ready-preview-actions">
-                <button
-                  type="button"
-                  className="btn-outline xs"
-                  onClick={() => void handleCopySmsText(readyPack.deliverables.sms_text)}
-                >
-                  <Copy size={13} />
-                  <span>{tr(lang, "copy")}</span>
-                </button>
-                <a className="btn-outline xs" href={readyPack.deliverables.pack_zip_url} download>
-                  <Download size={13} />
-                  <span>{tr(lang, "download_pack")}</span>
-                </a>
-                <ActionButton
-                  type="button"
-                  variant="primary"
-                  size="xs"
-                  status={sendingPackMail ? "loading" : packMailDone ? "done" : "idle"}
-                  doneLabel={tr(lang, "done_short")}
-                  icon={<Mail size={13} />}
-                  onClick={() => void handleSendReadyPackEmail()}
-                >
-                  {tr(lang, "receive_by_email")}
-                </ActionButton>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {unreadNotifs.length > 0 && (
-        <div className="notif-stack">
-          {unreadNotifs.map((notif) => (
-            <div key={notif.id} className="notif-card mask-reveal">
-              <div className="notif-head">
-                <div className="notif-title-wrap">
-                  <Bell size={14} />
-                  <strong>{notif.title}</strong>
-                </div>
-                <div className="notif-actions">
-                  {notif.kind === "plan_due_admin" && (
-                    <button type="button" className="btn-primary xs" onClick={onOpenWizard}>
-                      {tr(lang, "plan_new_goal")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-outline xs"
-                    onClick={() => void handleMarkNotifRead(notif.id)}
-                  >
-                    {tr(lang, "notif_mark_read")}
-                  </button>
-                </div>
-              </div>
-              <p>{notif.message}</p>
-            </div>
-          ))}
+              {tr(lang, "prepare_campaign_now")}
+            </ActionButton>
+          )}
         </div>
-      )}
-
-      <div className="plan-banner-card">
-        {activePlan ? (
-          <>
-            <div className="plan-banner-top">
-              <div>
-                <div className="plan-eyebrow">
-                  {tr(lang, "plan_active_title")}
-                  {activePlan.status === "due_notified" && (
-                    <span className="campaign-status-badge due">{tr(lang, "plan_due_badge")}</span>
-                  )}
-                </div>
-                <h2>{activePlan.general_objective}</h2>
-                <p className="plan-sub">{activePlan.specific_objectives}</p>
-              </div>
-              <div className="plan-banner-btns">
-                <button
-                  type="button"
-                  id="evaluate-plan-btn"
-                  className={`btn-outline sm ${evaluating ? "is-busy" : ""}`}
-                  disabled={evaluating}
-                  onClick={() => void handleEvaluatePlan()}
-                >
-                  <RefreshCw size={13} />
-                  <span>{tr(lang, "plan_refresh_report")}</span>
-                </button>
-                <button type="button" className="btn-outline sm" onClick={onOpenWizard}>
-                  {tr(lang, "plan_edit_goal")}
-                </button>
-              </div>
-            </div>
-
-            <div className="plan-meta-row">
-              <span>
-                <strong>{tr(lang, "wiz_recap_goal")} :</strong> {activePlan.goal_target}
-              </span>
-              <span>
-                <strong>{tr(lang, "wiz_recap_schedule")} :</strong>{" "}
-                {`${formatShortDay(activePlan.schedule_day, lang)} ${activePlan.schedule_time}`}
-              </span>
-              <span>
-                <strong>{`${tr(lang, "plan_due_date_label")} :`}</strong> {fmtDate(activePlan.ends_at_utc)}
-              </span>
-            </div>
-
-            {activePlan.final_report_text && (
-              <div className={`plan-report-box ${activePlan.final_report_status || ""}`}>
-                <div className="plan-report-title">{tr(lang, "plan_report_title")}</div>
-                <p>{activePlan.final_report_text}</p>
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="plan-empty-row">
-            <div>
-              <h2>{tr(lang, "plan_none_title")}</h2>
-              <p className="plan-sub">{tr(lang, "plan_none_desc")}</p>
-            </div>
-          </div>
-        )}
       </div>
 
-      <div className="campaigns-filter-bar">
-        {(
-          [
-            ["all", `${tr(lang, "campaigns_filter_all")} (${items.length})`],
-            ["proposed", `${tr(lang, "campaigns_filter_proposed")} (${counts.proposed})`],
-            ["launched", `${tr(lang, "campaigns_filter_launched")} (${counts.launched})`],
-            ["not_launched", `${tr(lang, "campaigns_filter_not_launched")} (${counts.not_launched})`],
-          ] as ["all" | CampaignLaunchStatus, string][]
-        ).map(([k, lbl]) => (
-          <button
-            key={k}
-            type="button"
-            className={`seg-tab ${
-              k === "not_launched" ? (isNotLaunchedTab ? "active" : "") : filter === k ? "active" : ""
-            }`}
-            onClick={() => onFilterChange(k)}
-          >
-            {lbl}
-          </button>
-        ))}
-      </div>
-
-      {isNotLaunchedTab && (
-        <div className="campaigns-subfilter-bar">
-          {(
-            [
-              ["not_launched", `${tr(lang, "filter_sub_all")} (${counts.not_launched})`],
-              ["not_launched_justified", `${tr(lang, "camp_menu_justified")} (${justifiedCount})`],
-              ["not_launched_unjustified", `${tr(lang, "camp_menu_unjustified")} (${unjustifiedCount})`],
-            ] as [CampaignFilterValue, string][]
-          ).map(([k, lbl]) => (
-            <button
-              key={k}
+      {/* PAGE DÉDIÉE : PRÉPARER UNE CAMPAGNE MAINTENANT */}
+      {section === "prepare" && (
+        <div className="dedicated-section-stack mask-reveal">
+          <section className="prepare-studio-card">
+            <div className="prepare-studio-icon" aria-hidden="true">
+              <Sparkles size={22} />
+            </div>
+            <h2>{tr(lang, "camp_page_prepare_cta_title")}</h2>
+            <p>{tr(lang, "camp_page_prepare_cta_desc")}</p>
+            <ActionButton
               type="button"
-              className={`q-chip campaigns-subchip ${filter === k ? "is-active" : ""}`}
-              onClick={() => onFilterChange(k)}
+              variant="primary"
+              size="hero"
+              status={preparing ? "loading" : prepareDone ? "done" : "idle"}
+              doneLabel={tr(lang, "prog_done")}
+              icon={<Sparkles size={17} />}
+              onClick={() => void handlePrepareNow()}
             >
-              {lbl}
-            </button>
-          ))}
-        </div>
-      )}
+              {tr(lang, "prepare_campaign_now")}
+            </ActionButton>
+          </section>
 
-      <div className="campaigns-list">
-        {loading && !payload ? (
-          <div className="s-card">
-            <div className="skeleton-cell" />
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="s-card">
-            <p style={{ color: "var(--muted)" }}>{tr(lang, "campaigns_empty")}</p>
-          </div>
-        ) : (
-          filtered.map((cmp) => (
-            <article key={cmp.campaign_id} className="campaign-item-card">
-              <div
-                className="campaign-thumb"
-                onClick={(e) => {
-                  setLightboxOrigin(e.currentTarget.getBoundingClientRect());
-                  setLightboxSrc(cmp.poster_url);
-                }}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={cmp.poster_url} alt={cmp.title} loading="lazy" decoding="async" />
-              </div>
+          <CampaignProgressBar
+            active={showProgress}
+            finishing={finishingProgress}
+            title={tr(lang, "prog_title")}
+            stages={progressStages}
+            doneLabel={tr(lang, "prog_done")}
+          />
 
-              <div className="campaign-body">
-                <div className="campaign-top-row">
-                  <div>
-                    <div className="campaign-meta">
-                      <span>{fmtDate(cmp.created_at_utc)}</span>
-                      <span>·</span>
-                      <span>{cmp.target_segment}</span>
-                      <span>·</span>
-                      <span>{`${cmp.exported_targets_count} ${tr(lang, "targets_unit")}`}</span>
-                    </div>
-                    <h3>{cmp.title}</h3>
-                  </div>
-                  <span className={`campaign-status-badge ${cmp.launch_status}`}>
-                    {statusLabel(cmp.launch_status)}
+          {readyPack && (
+            <section className="campaign-ready-preview mask-reveal" aria-label={tr(lang, "ready_pack_title")}>
+              <div className="ready-preview-head">
+                <div className="ready-preview-title-row">
+                  <strong>{tr(lang, "ready_pack_title")}</strong>
+                  <span className="campaign-status-badge launched">
+                    {readyPack.cached ? tr(lang, "ready_pack_cached_tag") : tr(lang, "ready_pack_fresh_tag")}
                   </span>
                 </div>
-
-                <p className="campaign-sms-preview">{cmp.sms_text}</p>
-
-                {cmp.launch_status === "not_launched" && cmp.not_launched_reason && (
-                  <div className="campaign-reason-box">
-                    <strong>{tr(lang, "reason_saved_label")}</strong> {cmp.not_launched_reason}
-                  </div>
-                )}
-
-                <div className="campaign-actions-row">
-                  <div className="campaign-feedback-btns">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={tr(lang, "close")}
+                  onClick={() => setReadyPack(null)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="ready-preview-grid">
+                <div
+                  className="ready-preview-poster"
+                  onClick={(e) => {
+                    setLightboxOrigin(e.currentTarget.getBoundingClientRect());
+                    setLightboxSrc(`${readyPack.deliverables.poster_url}?t=${readyPack.posterTs}`);
+                  }}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={`${readyPack.deliverables.poster_url}?t=${readyPack.posterTs}`}
+                    alt={readyPack.deliverables.title}
+                    decoding="async"
+                  />
+                </div>
+                <div className="ready-preview-body">
+                  <h3>{readyPack.deliverables.title}</h3>
+                  <p className="campaign-sms-preview">{readyPack.deliverables.sms_text}</p>
+                  <div className="ready-preview-actions">
+                    <button
+                      type="button"
+                      className="btn-outline xs"
+                      onClick={() => void handleCopySmsText(readyPack.deliverables.sms_text)}
+                    >
+                      <Copy size={13} />
+                      <span>{tr(lang, "copy")}</span>
+                    </button>
+                    <a className="btn-outline xs" href={readyPack.deliverables.pack_zip_url} download>
+                      <Download size={13} />
+                      <span>{tr(lang, "download_pack")}</span>
+                    </a>
                     <ActionButton
                       type="button"
                       variant="primary"
                       size="xs"
-                      status={busyId === cmp.campaign_id ? "loading" : "idle"}
-                      disabled={cmp.launch_status === "launched"}
-                      icon={<Check size={13} />}
-                      onClick={() => void handleMarkLaunched(cmp.campaign_id)}
+                      status={sendingPackMail ? "loading" : packMailDone ? "done" : "idle"}
+                      doneLabel={tr(lang, "done_short")}
+                      icon={<Mail size={13} />}
+                      onClick={() => void handleSendReadyPackEmail()}
                     >
-                      {tr(lang, "btn_mark_launched")}
+                      {tr(lang, "receive_by_email")}
                     </ActionButton>
-                    <button
-                      type="button"
-                      className="btn-outline xs"
-                      disabled={busyId === cmp.campaign_id}
-                      onClick={() => {
-                        setReasonTarget(cmp);
-                        setReasonText(cmp.not_launched_reason || "");
-                        setReasonErr("");
-                      }}
-                    >
-                      <MessageSquareWarning size={13} />
-                      <span>{tr(lang, "btn_mark_not_launched")}</span>
-                    </button>
-                  </div>
-
-                  <div className="campaign-download-links">
-                    <button
-                      type="button"
-                      className="link-btn"
-                      onClick={() => void handleCopySmsText(cmp.sms_text)}
-                    >
-                      <Copy size={12} /> SMS
-                    </button>
-                    <a className="link-btn" href={cmp.excel_url} download>
-                      Excel
-                    </a>
-                    <a className="link-btn" href={cmp.pack_zip_url} download>
-                      <Download size={12} /> Pack
-                    </a>
                   </div>
                 </div>
               </div>
-            </article>
-          ))
-        )}
-      </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* PAGE DÉDIÉE : OBJECTIFS & CAMPAGNES AUTOMATIQUES */}
+      {section === "goals" && (
+        <div className="dedicated-section-stack mask-reveal">
+          <div className="plan-banner-card">
+            {activePlan ? (
+              <>
+                <div className="plan-banner-top">
+                  <div>
+                    <div className="plan-eyebrow">
+                      {tr(lang, "plan_active_title")}
+                      {activePlan.status === "due_notified" && (
+                        <span className="campaign-status-badge due">{tr(lang, "plan_due_badge")}</span>
+                      )}
+                    </div>
+                    <h2>{activePlan.general_objective}</h2>
+                    <p className="plan-sub">{activePlan.specific_objectives}</p>
+                  </div>
+                  <div className="plan-banner-btns">
+                    <button
+                      type="button"
+                      id="evaluate-plan-btn"
+                      className={`btn-outline sm ${evaluating ? "is-busy" : ""}`}
+                      disabled={evaluating}
+                      onClick={() => void handleEvaluatePlan()}
+                    >
+                      <RefreshCw size={13} />
+                      <span>{tr(lang, "plan_refresh_report")}</span>
+                    </button>
+                    <button type="button" className="btn-outline sm" onClick={onOpenWizard}>
+                      {tr(lang, "plan_edit_goal")}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="plan-meta-row">
+                  <span>
+                    <strong>{tr(lang, "wiz_recap_goal")} :</strong> {activePlan.goal_target}
+                  </span>
+                  <span>
+                    <strong>{tr(lang, "wiz_recap_schedule")} :</strong>{" "}
+                    {`${formatShortDay(activePlan.schedule_day, lang)} ${activePlan.schedule_time}`}
+                  </span>
+                  <span>
+                    <strong>{`${tr(lang, "plan_due_date_label")} :`}</strong> {fmtDate(activePlan.ends_at_utc)}
+                  </span>
+                </div>
+
+                {activePlan.final_report_text && (
+                  <div className={`plan-report-box ${activePlan.final_report_status || ""}`}>
+                    <div className="plan-report-title">{tr(lang, "plan_report_title")}</div>
+                    <p>{activePlan.final_report_text}</p>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="plan-empty-row">
+                <div>
+                  <h2>{tr(lang, "plan_none_title")}</h2>
+                  <p className="plan-sub">{tr(lang, "plan_none_desc")}</p>
+                </div>
+                <button type="button" className="btn-primary sm" onClick={onOpenWizard}>
+                  <CalendarClock size={14} />
+                  <span>{tr(lang, "plan_open_wizard")}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <section className="s-card">
+            <h2 style={{ fontSize: 15, marginBottom: 12 }}>{tr(lang, "camp_goals_history_title")}</h2>
+            {recentPlans.length === 0 ? (
+              <p style={{ color: "var(--muted)", fontSize: 13.5 }}>{tr(lang, "camp_goals_history_empty")}</p>
+            ) : (
+              <div className="goals-history-list">
+                {recentPlans.map((pl) => (
+                  <div key={pl.id} className="goals-history-item">
+                    <div>
+                      <strong>{pl.general_objective}</strong>
+                      <div className="campaign-meta">
+                        <span>{pl.goal_target}</span>
+                        <span>·</span>
+                        <span>{fmtDate(pl.ends_at_utc)}</span>
+                      </div>
+                    </div>
+                    <span className="campaign-status-badge proposed">{`${pl.duration_days} ${tr(lang, "wiz_days_unit")}`}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* PAGES DÉDIÉES : PROPOSÉES / LANCÉES / NON LANCÉES / JUSTIFIÉES / NON JUSTIFIÉES */}
+      {section !== "prepare" && section !== "goals" && (
+        <div className="dedicated-section-stack mask-reveal">
+          {section === "not_launched" && (
+            <div className="split-link-grid">
+              <button
+                type="button"
+                className="split-link-card"
+                onClick={() => onSectionChange("not_launched_justified")}
+              >
+                <MessageSquareText size={18} />
+                <div>
+                  <strong>{tr(lang, "camp_menu_justified")}</strong>
+                  <span>{`${justifiedCount} ${lang === "en" ? "with feedback" : "avec explication"}`}</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="split-link-card"
+                onClick={() => onSectionChange("not_launched_unjustified")}
+              >
+                <AlertCircle size={18} />
+                <div>
+                  <strong>{tr(lang, "camp_menu_unjustified")}</strong>
+                  <span>{`${unjustifiedCount} ${lang === "en" ? "missing reason" : "sans explication"}`}</span>
+                </div>
+              </button>
+            </div>
+          )}
+
+          <div className="campaigns-list">
+            {loading && !payload ? (
+              <div className="s-card">
+                <div className="skeleton-cell" />
+              </div>
+            ) : listItems.length === 0 ? (
+              <div className="s-card dedicated-empty-card">
+                <p style={{ color: "var(--muted)" }}>{pageMeta[section].empty}</p>
+                {section === "proposed" && (
+                  <button
+                    type="button"
+                    className="btn-primary sm"
+                    onClick={() => onSectionChange("prepare")}
+                  >
+                    <Sparkles size={14} />
+                    <span>{tr(lang, "camp_go_prepare")}</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              listItems.map((cmp) => (
+                <article key={cmp.campaign_id} className="campaign-item-card">
+                  <div
+                    className="campaign-thumb"
+                    onClick={(e) => {
+                      setLightboxOrigin(e.currentTarget.getBoundingClientRect());
+                      setLightboxSrc(cmp.poster_url);
+                    }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={cmp.poster_url} alt={cmp.title} loading="lazy" decoding="async" />
+                  </div>
+
+                  <div className="campaign-body">
+                    <div className="campaign-top-row">
+                      <div>
+                        <div className="campaign-meta">
+                          <span>{fmtDate(cmp.created_at_utc)}</span>
+                          <span>·</span>
+                          <span>{cmp.target_segment}</span>
+                          <span>·</span>
+                          <span>{`${cmp.exported_targets_count} ${tr(lang, "targets_unit")}`}</span>
+                        </div>
+                        <h3>{cmp.title}</h3>
+                      </div>
+                      <span className={`campaign-status-badge ${cmp.launch_status}`}>
+                        {statusLabel(cmp.launch_status)}
+                      </span>
+                    </div>
+
+                    <p className="campaign-sms-preview">{cmp.sms_text}</p>
+
+                    {cmp.launch_status === "not_launched" && cmp.not_launched_reason && (
+                      <div className="campaign-reason-box">
+                        <strong>{tr(lang, "reason_saved_label")}</strong> {cmp.not_launched_reason}
+                      </div>
+                    )}
+
+                    <div className="campaign-actions-row">
+                      <div className="campaign-feedback-btns">
+                        {section !== "launched" && (
+                          <ActionButton
+                            type="button"
+                            variant="primary"
+                            size="xs"
+                            status={busyId === cmp.campaign_id ? "loading" : "idle"}
+                            disabled={cmp.launch_status === "launched"}
+                            icon={<Check size={13} />}
+                            onClick={() => void handleMarkLaunched(cmp.campaign_id)}
+                          >
+                            {tr(lang, "btn_mark_launched")}
+                          </ActionButton>
+                        )}
+                        {section !== "launched" && (
+                          <button
+                            type="button"
+                            className="btn-outline xs"
+                            disabled={busyId === cmp.campaign_id}
+                            onClick={() => {
+                              setReasonTarget(cmp);
+                              setReasonText(cmp.not_launched_reason || "");
+                              setReasonErr("");
+                            }}
+                          >
+                            <MessageSquareWarning size={13} />
+                            <span>
+                              {cmp.launch_status === "not_launched"
+                                ? cmp.not_launched_reason
+                                  ? tr(lang, "camp_edit_reason_btn")
+                                  : tr(lang, "camp_add_reason_btn")
+                                : tr(lang, "btn_mark_not_launched")}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="campaign-download-links">
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => void handleCopySmsText(cmp.sms_text)}
+                        >
+                          <Copy size={12} /> SMS
+                        </button>
+                        <a className="link-btn" href={cmp.excel_url} download>
+                          Excel
+                        </a>
+                        <a className="link-btn" href={cmp.pack_zip_url} download>
+                          <Download size={12} /> Pack
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              ))
+            )}
+          </div>
+        </div>
+      )}
 
       {reasonTarget && (
         <div className="modal-backdrop" onClick={() => setReasonTarget(null)}>

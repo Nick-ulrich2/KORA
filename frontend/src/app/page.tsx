@@ -6,7 +6,9 @@ import { Bell, X } from "lucide-react";
 import { CampaignPlanWizard } from "@/components/CampaignPlanWizard";
 import { CampaignsView } from "@/components/CampaignsView";
 import { ChatWorkspace } from "@/components/ChatWorkspace";
+import { LandingView } from "@/components/LandingView";
 import { LoginView } from "@/components/LoginView";
+import { OnboardingTour } from "@/components/OnboardingTour";
 import { SettingsView } from "@/components/SettingsView";
 import { Sidebar } from "@/components/Sidebar";
 import { UsersView } from "@/components/UsersView";
@@ -15,8 +17,8 @@ import { apiFetch, subscribeSlowRequest, type SlowRequestPhase } from "@/lib/api
 import { tr } from "@/lib/i18n";
 import type {
   BootstrapPayload,
-  CampaignFilterValue,
   CampaignListPayload,
+  CampaignPageSection,
   ChatMessage,
   ChatMessageResponse,
   ChatThread,
@@ -46,11 +48,15 @@ export default function HomePage() {
   const [activeView, setActiveView] = useState<ViewName>("campaigns");
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [planSummary, setPlanSummary] = useState<PlanSummaryPayload | null>(null);
+  const [authScreen, setAuthScreen] = useState<"landing" | "login">("landing");
   const [campaignsPayload, setCampaignsPayload] = useState<CampaignListPayload | null>(null);
-  const [campaignFilter, setCampaignFilter] = useState<CampaignFilterValue>("all");
-  const [prepareTriggerNonce, setPrepareTriggerNonce] = useState(0);
+  const [campaignSection, setCampaignSection] = useState<CampaignPageSection>("proposed");
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifPulse, setNotifPulse] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifHydratedRef = useRef(false);
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -529,6 +535,49 @@ export default function HomePage() {
     return { proposed, launched, not_launched, justified, unjustified };
   }, [campaignsPayload]);
 
+  useEffect(() => {
+    const list = planSummary?.notifications || [];
+    const unread = list.filter((n) => !n.is_read);
+    if (!notifHydratedRef.current) {
+      unread.forEach((n) => seenNotifIdsRef.current.add(n.id));
+      if (planSummary) notifHydratedRef.current = true;
+      return;
+    }
+    const fresh = unread.filter((n) => !seenNotifIdsRef.current.has(n.id));
+    if (fresh.length > 0) {
+      fresh.forEach((n) => seenNotifIdsRef.current.add(n.id));
+      setNotifPulse(true);
+      window.setTimeout(() => setNotifPulse(false), 2600);
+      const latest = fresh[0];
+      koraToast.notification({
+        title: latest.title || tr(lang, "notif_incoming_badge"),
+        message: latest.message,
+        actionLabel: tr(lang, "notif_view_btn"),
+        onAction: () => {
+          setMobileMenuOpen(false);
+          setNotificationsOpen(true);
+        },
+      });
+    }
+  }, [planSummary, lang]);
+
+  useEffect(() => {
+    if (!user || booting) return;
+    const key = `kora_tour_done_${user.id}`;
+    if (typeof window === "undefined") return;
+    if (localStorage.getItem(key) === "1") return;
+    const t = window.setTimeout(() => setTourOpen(true), 680);
+    return () => window.clearTimeout(t);
+  }, [user, booting]);
+
+  const handleCloseTour = useCallback(() => {
+    setTourOpen(false);
+    setMobileMenuOpen(false);
+    if (user && typeof window !== "undefined") {
+      localStorage.setItem(`kora_tour_done_${user.id}`, "1");
+    }
+  }, [user]);
+
   const handleMarkNotificationRead = async (notificationId: string) => {
     try {
       await apiFetch(
@@ -546,17 +595,31 @@ export default function HomePage() {
     <>
       <AppLaunchSplash booting={booting} subtitle="Kora" />
       {!booting && !user ? (
-        <LoginView
-          lang={lang}
-          theme={theme}
-          onToggleLang={() => setLang((l) => (l === "fr" ? "en" : "fr"))}
-          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-          onAuthenticated={async (authenticatedUser) => {
-            setUser(authenticatedUser);
-            setActiveView("campaigns");
-            await bootstrapWorkspace(authenticatedUser.tenant_slug);
-          }}
-        />
+        authScreen === "landing" ? (
+          <LandingView
+            lang={lang}
+            theme={theme}
+            onToggleLang={() => setLang((l) => (l === "fr" ? "en" : "fr"))}
+            onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            onGoLogin={() => setAuthScreen("login")}
+          />
+        ) : (
+          <LoginView
+            lang={lang}
+            theme={theme}
+            onToggleLang={() => setLang((l) => (l === "fr" ? "en" : "fr"))}
+            onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            onBackHome={() => setAuthScreen("landing")}
+            onAuthenticated={async (authenticatedUser) => {
+              notifHydratedRef.current = false;
+              seenNotifIdsRef.current.clear();
+              setUser(authenticatedUser);
+              setActiveView("campaigns");
+              setCampaignSection("proposed");
+              await bootstrapWorkspace(authenticatedUser.tenant_slug);
+            }}
+          />
+        )
       ) : user ? (
         <div id="view-app" className="app-shell">
           {mobileMenuOpen && (
@@ -574,8 +637,9 @@ export default function HomePage() {
             activeSlug={activeSlug}
             activeView={activeView}
             unreadNotifications={planSummary?.unread_notifications_count || 0}
+            notifPulse={notifPulse}
             campaignCounts={campaignCounts}
-            activeCampaignFilter={campaignFilter}
+            activeCampaignSection={campaignSection}
             switchingTenant={switchingTenant}
             threads={threads}
             activeThreadId={activeThreadId}
@@ -607,22 +671,20 @@ export default function HomePage() {
             }}
             onDeleteThread={(id) => void handleDeleteThread(id)}
             onSwitchView={requestSwitchView}
-            onOpenCampaignFilter={(nextFilter) => {
-              setCampaignFilter(nextFilter);
+            onOpenCampaignSection={(nextSection) => {
+              setCampaignSection(nextSection);
               requestSwitchView("campaigns");
-            }}
-            onQuickPrepareCampaign={() => {
-              requestSwitchView("campaigns");
-              setPrepareTriggerNonce((n) => n + 1);
-            }}
-            onOpenCampaignWizard={() => {
-              setMobileMenuOpen(false);
-              setWizardOpen(true);
             }}
             onOpenNotifications={() => {
               setMobileMenuOpen(false);
               setNotificationsOpen(true);
               void loadPlanSummary(activeSlug);
+            }}
+            onReplayTour={() => {
+              setMobileMenuOpen(false);
+              setActiveView("campaigns");
+              setCampaignSection("proposed");
+              window.setTimeout(() => setTourOpen(true), 120);
             }}
             onToggleLang={() => setLang((l) => (l === "fr" ? "en" : "fr"))}
             onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
@@ -635,15 +697,20 @@ export default function HomePage() {
               activeSlug={activeSlug}
               planSummary={planSummary}
               campaignsCache={campaignsPayload}
-              filter={campaignFilter}
-              onFilterChange={setCampaignFilter}
-              prepareTriggerNonce={prepareTriggerNonce}
+              section={campaignSection}
+              unreadNotifications={planSummary?.unread_notifications_count || 0}
+              notifPulse={notifPulse}
+              onSectionChange={setCampaignSection}
               onCampaignsChange={setCampaignsPayload}
               onPlanSummaryChange={setPlanSummary}
               consumeFirstSessionCache={consumeFirstSessionCache}
               leftCollapsed={leftCollapsed}
               onExpandLeft={() => setLeft(false)}
               onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onOpenNotifications={() => {
+                setNotificationsOpen(true);
+                void loadPlanSummary(activeSlug);
+              }}
               onOpenWizard={() => setWizardOpen(true)}
               onReloadPlan={() => loadPlanSummary(activeSlug)}
               onToast={showToast}
@@ -690,10 +757,16 @@ export default function HomePage() {
               activeSlug={activeSlug}
               settings={settings}
               planSummary={planSummary}
+              unreadNotifications={planSummary?.unread_notifications_count || 0}
+              notifPulse={notifPulse}
               leftCollapsed={leftCollapsed}
               contextFlash={contextFlash}
               onExpandLeft={() => setLeft(false)}
               onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onOpenNotifications={() => {
+                setNotificationsOpen(true);
+                void loadPlanSummary(activeSlug);
+              }}
               onOpenWizard={() => setWizardOpen(true)}
               onDirtyChange={setSettingsDirty}
               onSettingsUpdated={setSettings}
@@ -715,9 +788,15 @@ export default function HomePage() {
             <UsersView
               lang={lang}
               currentUser={user}
+              unreadNotifications={planSummary?.unread_notifications_count || 0}
+              notifPulse={notifPulse}
               leftCollapsed={leftCollapsed}
               onExpandLeft={() => setLeft(false)}
               onOpenMobileMenu={() => setMobileMenuOpen(true)}
+              onOpenNotifications={() => {
+                setNotificationsOpen(true);
+                void loadPlanSummary(activeSlug);
+              }}
               onToast={showToast}
               onUnauthorized={handleUnauthorized}
             />
@@ -737,6 +816,13 @@ export default function HomePage() {
         }}
         onToast={showToast}
         onUnauthorized={handleUnauthorized}
+      />
+
+      <OnboardingTour
+        open={Boolean(user) && tourOpen}
+        lang={lang}
+        onSetMobileMenu={setMobileMenuOpen}
+        onClose={handleCloseTour}
       />
 
       {notificationsOpen && (

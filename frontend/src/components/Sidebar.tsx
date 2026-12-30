@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Clock,
   Globe,
+  HelpCircle,
   Layers,
   LogOut,
   MessageSquare,
@@ -26,7 +27,7 @@ import {
 } from "lucide-react";
 import { tr } from "@/lib/i18n";
 import type {
-  CampaignFilterValue,
+  CampaignPageSection,
   ChatThread,
   Lang,
   SettingsPayload,
@@ -52,8 +53,9 @@ export function Sidebar({
   activeSlug,
   activeView,
   unreadNotifications = 0,
+  notifPulse = false,
   campaignCounts,
-  activeCampaignFilter = "all",
+  activeCampaignSection = "proposed",
   switchingTenant,
   threads,
   activeThreadId,
@@ -65,10 +67,9 @@ export function Sidebar({
   onOpenThread,
   onDeleteThread,
   onSwitchView,
-  onOpenCampaignFilter,
-  onQuickPrepareCampaign,
-  onOpenCampaignWizard,
+  onOpenCampaignSection,
   onOpenNotifications,
+  onReplayTour,
   onToggleLang,
   onToggleTheme,
   onLogout,
@@ -80,8 +81,9 @@ export function Sidebar({
   activeSlug: string;
   activeView: ViewName;
   unreadNotifications?: number;
+  notifPulse?: boolean;
   campaignCounts?: SidebarCampaignCounts;
-  activeCampaignFilter?: CampaignFilterValue;
+  activeCampaignSection?: CampaignPageSection;
   switchingTenant?: boolean;
   threads: ChatThread[];
   activeThreadId: string | null;
@@ -93,10 +95,9 @@ export function Sidebar({
   onOpenThread: (id: string) => void;
   onDeleteThread: (id: string) => void;
   onSwitchView: (v: ViewName) => void;
-  onOpenCampaignFilter: (filter: CampaignFilterValue) => void;
-  onQuickPrepareCampaign: () => void;
-  onOpenCampaignWizard: () => void;
+  onOpenCampaignSection: (section: CampaignPageSection) => void;
   onOpenNotifications: () => void;
+  onReplayTour: () => void;
   onToggleLang: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
@@ -195,11 +196,24 @@ export function Sidebar({
                   onOpenNotifications();
                 }}
               >
-                <Bell size={17} />
+                <Bell size={17} className={notifPulse ? "bell-ring-anim" : undefined} />
                 <span>{tr(lang, "menu_notifications")}</span>
                 {unreadNotifications > 0 && (
                   <span className="sb-menu-badge">{unreadNotifications}</span>
                 )}
+              </button>
+              <button
+                type="button"
+                id="nav-replay-tour-btn"
+                role="menuitem"
+                className="sb-menu-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onReplayTour();
+                }}
+              >
+                <HelpCircle size={17} />
+                <span>{tr(lang, "menu_replay_tour")}</span>
               </button>
               {user.role === "group_admin" && (
                 <button
@@ -283,10 +297,12 @@ export function Sidebar({
               <button
                 type="button"
                 role="menuitem"
-                className="sb-menu-item"
+                className={`sb-menu-item ${
+                  activeView === "campaigns" && activeCampaignSection === "prepare" ? "is-active" : ""
+                }`}
                 onClick={() => {
                   setCampaignsMenuOpen(false);
-                  onQuickPrepareCampaign();
+                  onOpenCampaignSection("prepare");
                 }}
               >
                 <Sparkles size={17} />
@@ -295,10 +311,12 @@ export function Sidebar({
               <button
                 type="button"
                 role="menuitem"
-                className="sb-menu-item"
+                className={`sb-menu-item ${
+                  activeView === "campaigns" && activeCampaignSection === "goals" ? "is-active" : ""
+                }`}
                 onClick={() => {
                   setCampaignsMenuOpen(false);
-                  onOpenCampaignWizard();
+                  onOpenCampaignSection("goals");
                 }}
               >
                 <CalendarClock size={17} />
@@ -312,11 +330,11 @@ export function Sidebar({
                 type="button"
                 role="menuitem"
                 className={`sb-menu-item ${
-                  activeView === "campaigns" && activeCampaignFilter === "proposed" ? "is-active" : ""
+                  activeView === "campaigns" && activeCampaignSection === "proposed" ? "is-active" : ""
                 }`}
                 onClick={() => {
                   setCampaignsMenuOpen(false);
-                  onOpenCampaignFilter("proposed");
+                  onOpenCampaignSection("proposed");
                 }}
               >
                 <Clock size={17} />
@@ -327,11 +345,11 @@ export function Sidebar({
                 type="button"
                 role="menuitem"
                 className={`sb-menu-item ${
-                  activeView === "campaigns" && activeCampaignFilter === "launched" ? "is-active" : ""
+                  activeView === "campaigns" && activeCampaignSection === "launched" ? "is-active" : ""
                 }`}
                 onClick={() => {
                   setCampaignsMenuOpen(false);
-                  onOpenCampaignFilter("launched");
+                  onOpenCampaignSection("launched");
                 }}
               >
                 <CheckCircle2 size={17} />
@@ -342,11 +360,11 @@ export function Sidebar({
                 type="button"
                 role="menuitem"
                 className={`sb-menu-item ${
-                  activeView === "campaigns" && activeCampaignFilter === "not_launched" ? "is-active" : ""
+                  activeView === "campaigns" && activeCampaignSection === "not_launched" ? "is-active" : ""
                 }`}
                 onClick={() => {
                   setCampaignsMenuOpen(false);
-                  onOpenCampaignFilter("not_launched");
+                  onOpenCampaignSection("not_launched");
                 }}
               >
                 <XCircle size={17} />
@@ -359,13 +377,13 @@ export function Sidebar({
                   type="button"
                   role="menuitem"
                   className={`sb-menu-item sb-menu-subitem ${
-                    activeView === "campaigns" && activeCampaignFilter === "not_launched_justified"
+                    activeView === "campaigns" && activeCampaignSection === "not_launched_justified"
                       ? "is-active"
                       : ""
                   }`}
                   onClick={() => {
                     setCampaignsMenuOpen(false);
-                    onOpenCampaignFilter("not_launched_justified");
+                    onOpenCampaignSection("not_launched_justified");
                   }}
                 >
                   <MessageSquareText size={15} />
@@ -376,13 +394,13 @@ export function Sidebar({
                   type="button"
                   role="menuitem"
                   className={`sb-menu-item sb-menu-subitem ${
-                    activeView === "campaigns" && activeCampaignFilter === "not_launched_unjustified"
+                    activeView === "campaigns" && activeCampaignSection === "not_launched_unjustified"
                       ? "is-active"
                       : ""
                   }`}
                   onClick={() => {
                     setCampaignsMenuOpen(false);
-                    onOpenCampaignFilter("not_launched_unjustified");
+                    onOpenCampaignSection("not_launched_unjustified");
                   }}
                 >
                   <AlertCircle size={15} />
@@ -562,7 +580,8 @@ export function Sidebar({
               <span className="sb-user-role">{shortRole}</span>
             </span>
             <span className="sb-gear-icon" aria-hidden="true">
-              <Settings size={17} />
+              <Settings size={17} className={notifPulse ? "bell-ring-anim" : undefined} />
+              {unreadNotifications > 0 && <span className="notif-radar-dot" aria-hidden="true" />}
             </span>
           </button>
         </div>
