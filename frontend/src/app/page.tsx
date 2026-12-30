@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Toaster } from "react-hot-toast";
+import { Bell, X } from "lucide-react";
 import { CampaignPlanWizard } from "@/components/CampaignPlanWizard";
 import { CampaignsView } from "@/components/CampaignsView";
 import { ChatWorkspace } from "@/components/ChatWorkspace";
@@ -14,6 +15,7 @@ import { apiFetch, subscribeSlowRequest, type SlowRequestPhase } from "@/lib/api
 import { tr } from "@/lib/i18n";
 import type {
   BootstrapPayload,
+  CampaignFilterValue,
   CampaignListPayload,
   ChatMessage,
   ChatMessageResponse,
@@ -45,6 +47,9 @@ export default function HomePage() {
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [planSummary, setPlanSummary] = useState<PlanSummaryPayload | null>(null);
   const [campaignsPayload, setCampaignsPayload] = useState<CampaignListPayload | null>(null);
+  const [campaignFilter, setCampaignFilter] = useState<CampaignFilterValue>("all");
+  const [prepareTriggerNonce, setPrepareTriggerNonce] = useState(0);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -503,6 +508,40 @@ export default function HomePage() {
     }
   };
 
+  const campaignCounts = React.useMemo(() => {
+    const list = campaignsPayload?.campaigns || [];
+    let proposed = 0;
+    let launched = 0;
+    let not_launched = 0;
+    let justified = 0;
+    let unjustified = 0;
+    for (const item of list) {
+      if (item.launch_status === "launched") {
+        launched += 1;
+      } else if (item.launch_status === "not_launched") {
+        not_launched += 1;
+        if (item.not_launched_reason?.trim()) justified += 1;
+        else unjustified += 1;
+      } else {
+        proposed += 1;
+      }
+    }
+    return { proposed, launched, not_launched, justified, unjustified };
+  }, [campaignsPayload]);
+
+  const handleMarkNotificationRead = async (notificationId: string) => {
+    try {
+      await apiFetch(
+        `/api/v1/workspace/${activeSlug}/notifications/${notificationId}/read`,
+        { method: "POST" },
+        handleUnauthorized
+      );
+      await loadPlanSummary(activeSlug);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Erreur", true);
+    }
+  };
+
   return (
     <>
       <AppLaunchSplash booting={booting} subtitle="Kora" />
@@ -535,6 +574,8 @@ export default function HomePage() {
             activeSlug={activeSlug}
             activeView={activeView}
             unreadNotifications={planSummary?.unread_notifications_count || 0}
+            campaignCounts={campaignCounts}
+            activeCampaignFilter={campaignFilter}
             switchingTenant={switchingTenant}
             threads={threads}
             activeThreadId={activeThreadId}
@@ -566,6 +607,23 @@ export default function HomePage() {
             }}
             onDeleteThread={(id) => void handleDeleteThread(id)}
             onSwitchView={requestSwitchView}
+            onOpenCampaignFilter={(nextFilter) => {
+              setCampaignFilter(nextFilter);
+              requestSwitchView("campaigns");
+            }}
+            onQuickPrepareCampaign={() => {
+              requestSwitchView("campaigns");
+              setPrepareTriggerNonce((n) => n + 1);
+            }}
+            onOpenCampaignWizard={() => {
+              setMobileMenuOpen(false);
+              setWizardOpen(true);
+            }}
+            onOpenNotifications={() => {
+              setMobileMenuOpen(false);
+              setNotificationsOpen(true);
+              void loadPlanSummary(activeSlug);
+            }}
             onToggleLang={() => setLang((l) => (l === "fr" ? "en" : "fr"))}
             onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
             onLogout={() => void handleLogout()}
@@ -577,6 +635,9 @@ export default function HomePage() {
               activeSlug={activeSlug}
               planSummary={planSummary}
               campaignsCache={campaignsPayload}
+              filter={campaignFilter}
+              onFilterChange={setCampaignFilter}
+              prepareTriggerNonce={prepareTriggerNonce}
               onCampaignsChange={setCampaignsPayload}
               onPlanSummaryChange={setPlanSummary}
               consumeFirstSessionCache={consumeFirstSessionCache}
@@ -677,6 +738,69 @@ export default function HomePage() {
         onToast={showToast}
         onUnauthorized={handleUnauthorized}
       />
+
+      {notificationsOpen && (
+        <div className="modal-backdrop" onClick={() => setNotificationsOpen(false)}>
+          <div className="modal-card notifs-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="wizard-top">
+              <div className="notif-title-wrap">
+                <Bell size={16} />
+                <h2 style={{ fontSize: 18 }}>{tr(lang, "notifs_modal_title")}</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setNotificationsOpen(false)}
+                aria-label={tr(lang, "close")}
+              >
+                <X size={17} />
+              </button>
+            </div>
+            {(planSummary?.notifications || []).length === 0 ? (
+              <p className="wizard-desc" style={{ marginBottom: 0 }}>
+                {tr(lang, "notifs_empty")}
+              </p>
+            ) : (
+              <div className="notifs-modal-list">
+                {(planSummary?.notifications || []).map((notif) => (
+                  <div
+                    key={notif.id}
+                    className={`notif-card ${notif.is_read ? "is-read" : ""}`}
+                  >
+                    <div className="notif-head">
+                      <strong>{notif.title}</strong>
+                      <div className="notif-actions">
+                        {notif.kind === "plan_due_admin" && (
+                          <button
+                            type="button"
+                            className="btn-primary xs"
+                            onClick={() => {
+                              setNotificationsOpen(false);
+                              setWizardOpen(true);
+                            }}
+                          >
+                            {tr(lang, "plan_new_goal")}
+                          </button>
+                        )}
+                        {!notif.is_read && (
+                          <button
+                            type="button"
+                            className="btn-outline xs"
+                            onClick={() => void handleMarkNotificationRead(notif.id)}
+                          >
+                            {tr(lang, "notif_mark_read")}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p>{notif.message}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <GlobalSlowProgressBar
         phase={slowPhase}

@@ -3913,3 +3913,132 @@ select.input-ok {
     display: none !important;
   }
 }
+
+/* =========================================================
+   ROUND 3 POLISH : LOGIN ZONES 1 & 2, HEADERS MOBILES FIXES,
+   MENU CAMPAGNES (POPOVER/BOTTOM-SHEET) & NOTIFICATIONS
+   ========================================================= */
+
+/* --- 1. Login Desktop (> 1100px) : Logo en zone 1 agrandi + 2 espaces strictement égaux (44px) --- */
+@media (min-width: 1101px) {
+  .auth-panel {
+    justify-content: flex-start;
+    padding: 76px 40px 36px;
+  }
+  .auth-main-stack {
+    max-width: 400px;
+    gap: 52px;
+    margin: auto 0;
+  }
+  .auth-desktop-brand {
+    margin-bottom: 0;
+  }
+  .kora-logo-wrap.auth-lg .kora-logo-img {
+    height: 56px;
+    width: auto;
+  }
+  /* Les 2 espaces demandés (zone 2) sont strictement égaux : 44px */
+  .auth-card-head {
+    margin-bottom: 44px;
+  }
+  .auth-options-row {
+    margin: 16px 0 44px;
+  }
+}
+
+/* --- 2. Headers mobiles fixes sur Campagnes / Paramètres / Utilisateurs --- */
+@media (max-width: 860px) {
+  .settings-screen {
+    padding: 0 14px 40px;
+  }
+  .mobile-page-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 56px;
+    margin: 0 -14px 14px;
+    padding: 10px 16px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+/* --- 3. Popover Campagnes (bureau) & sous-éléments indentés --- */
+.sb-campaigns-menu {
+  width: 312px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+}
+.sb-menu-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 22px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+.sb-menu-subitem {
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+.sb-menu-badge {
+  margin-left: auto;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--crimson);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+@media (max-width: 860px) {
+  .sb-campaigns-menu {
+    top: auto !important;
+    bottom: 0 !important;
+    width: 100%;
+    max-height: 82dvh;
+  }
+  .sb-menu-subitem {
+    min-height: 42px;
+    font-size: 13.5px;
+  }
+}
+
+/* --- 4. Sous-filtres "Justifiées / Non justifiées" dans Campagnes --- */
+.campaigns-subfilter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: -6px 0 14px;
+}
+.campaigns-subchip.is-active {
+  background: var(--crimson-soft);
+  border-color: var(--crimson-border);
+  color: var(--crimson-text);
+  font-weight: 600;
+}
+
+/* --- 5. Modale Notifications --- */
+.notifs-modal {
+  width: min(480px, calc(100vw - 28px));
+  max-height: 80vh;
+  overflow-y: auto;
+}
+.notifs-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.notif-card.is-read {
+  opacity: 0.72;
+}

@@ -19,6 +19,7 @@ import { koraToast } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { formatShortDay, tr } from "@/lib/i18n";
 import type {
+  CampaignFilterValue,
   CampaignLaunchStatus,
   CampaignListItem,
   CampaignListPayload,
@@ -54,6 +55,9 @@ export function CampaignsView({
   activeSlug,
   planSummary,
   campaignsCache,
+  filter,
+  onFilterChange,
+  prepareTriggerNonce = 0,
   onCampaignsChange,
   onPlanSummaryChange,
   consumeFirstSessionCache,
@@ -69,6 +73,9 @@ export function CampaignsView({
   activeSlug: string;
   planSummary: PlanSummaryPayload | null;
   campaignsCache: CampaignListPayload | null;
+  filter: CampaignFilterValue;
+  onFilterChange: (next: CampaignFilterValue) => void;
+  prepareTriggerNonce?: number;
   onCampaignsChange: (next: CampaignListPayload) => void;
   onPlanSummaryChange: (next: PlanSummaryPayload) => void;
   consumeFirstSessionCache: (slug: string) => boolean;
@@ -81,9 +88,9 @@ export function CampaignsView({
   onUnauthorized: () => void;
 }) {
   const [loading, setLoading] = useState(!campaignsCache);
-  const [filter, setFilter] = useState<"all" | CampaignLaunchStatus>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [evaluating, setEvaluating] = useState(false);
+  const lastHandledNonceRef = React.useRef(0);
 
   const [preparing, setPreparing] = useState(false);
   const [prepareDone, setPrepareDone] = useState(false);
@@ -350,10 +357,38 @@ export function CampaignsView({
     }
   };
 
+  useEffect(() => {
+    if (prepareTriggerNonce > 0 && prepareTriggerNonce !== lastHandledNonceRef.current) {
+      lastHandledNonceRef.current = prepareTriggerNonce;
+      void handlePrepareNow();
+    }
+  }, [prepareTriggerNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const activePlan = planSummary?.active_plan || null;
   const unreadNotifs = (planSummary?.notifications || []).filter((n) => !n.is_read);
   const items = payload?.campaigns || [];
-  const filtered = filter === "all" ? items : items.filter((c) => c.launch_status === filter);
+  const justifiedCount = items.filter(
+    (c) => c.launch_status === "not_launched" && Boolean(c.not_launched_reason?.trim())
+  ).length;
+  const unjustifiedCount = items.filter(
+    (c) => c.launch_status === "not_launched" && !c.not_launched_reason?.trim()
+  ).length;
+  const isNotLaunchedTab =
+    filter === "not_launched" ||
+    filter === "not_launched_justified" ||
+    filter === "not_launched_unjustified";
+  const filtered =
+    filter === "all"
+      ? items
+      : filter === "not_launched_justified"
+      ? items.filter(
+          (c) => c.launch_status === "not_launched" && Boolean(c.not_launched_reason?.trim())
+        )
+      : filter === "not_launched_unjustified"
+      ? items.filter(
+          (c) => c.launch_status === "not_launched" && !c.not_launched_reason?.trim()
+        )
+      : items.filter((c) => c.launch_status === filter);
   const counts = payload?.counts || { proposed: 0, launched: 0, not_launched: 0 };
   const quickReasons = lang === "en" ? QUICK_REASONS_EN : QUICK_REASONS_FR;
 
@@ -380,6 +415,17 @@ export function CampaignsView({
 
   return (
     <main id="view-campaigns" className="settings-screen" ref={scrollRef}>
+      <div className="mobile-page-topbar">
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onOpenMobileMenu}
+          aria-label={tr(lang, "open_menu")}
+        >
+          <Menu size={20} />
+        </button>
+        <HeaderBrandLogo showOnDesktop={false} />
+      </div>
       <div
         className="pull-refresh-slot"
         style={{
@@ -402,17 +448,6 @@ export function CampaignsView({
               : tr(lang, "pull_to_refresh")}
           </span>
         </div>
-      </div>
-      <div className="mobile-page-topbar">
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onOpenMobileMenu}
-          aria-label={tr(lang, "open_menu")}
-        >
-          <Menu size={20} />
-        </button>
-        <HeaderBrandLogo showOnDesktop={false} />
       </div>
       <div className="settings-header">
         <div className="settings-title-wrap">
@@ -636,13 +671,36 @@ export function CampaignsView({
           <button
             key={k}
             type="button"
-            className={`seg-tab ${filter === k ? "active" : ""}`}
-            onClick={() => setFilter(k)}
+            className={`seg-tab ${
+              k === "not_launched" ? (isNotLaunchedTab ? "active" : "") : filter === k ? "active" : ""
+            }`}
+            onClick={() => onFilterChange(k)}
           >
             {lbl}
           </button>
         ))}
       </div>
+
+      {isNotLaunchedTab && (
+        <div className="campaigns-subfilter-bar">
+          {(
+            [
+              ["not_launched", `${tr(lang, "filter_sub_all")} (${counts.not_launched})`],
+              ["not_launched_justified", `${tr(lang, "camp_menu_justified")} (${justifiedCount})`],
+              ["not_launched_unjustified", `${tr(lang, "camp_menu_unjustified")} (${unjustifiedCount})`],
+            ] as [CampaignFilterValue, string][]
+          ).map(([k, lbl]) => (
+            <button
+              key={k}
+              type="button"
+              className={`q-chip campaigns-subchip ${filter === k ? "is-active" : ""}`}
+              onClick={() => onFilterChange(k)}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="campaigns-list">
         {loading && !payload ? (
