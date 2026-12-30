@@ -1,27 +1,30 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import {
+  ArrowDown,
   ArrowRight,
+  Bell,
   CalendarClock,
   Check,
   FileSpreadsheet,
+  Filter,
+  Gift,
   Image as ImageIcon,
-  Mail,
+  Lock,
   MessageSquare,
   Moon,
+  MousePointerClick,
+  Search,
   ShieldCheck,
   Sparkles,
   Sun,
-  Trophy,
-  Users,
 } from "lucide-react";
-import { tr } from "@/lib/i18n";
 import type { Lang, Theme } from "@/lib/types";
 import { ActionButton, MorphIcon } from "@/lib/ux";
 
-type DemoTab = "campaign" | "chat" | "auto";
+type DemoTab = "campaign" | "question" | "weekly";
 
 export function LandingView({
   lang,
@@ -36,18 +39,14 @@ export function LandingView({
   onToggleTheme: () => void;
   onGoLogin: () => void;
 }) {
-  const [heroStep, setHeroStep] = useState(0);
+  const isEn = lang === "en";
   const [demoTab, setDemoTab] = useState<DemoTab>("campaign");
+  const [genState, setGenState] = useState<"idle" | "loading" | "done">("done");
 
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setHeroStep((s) => (s + 1) % 3);
-    }, 2600);
-    return () => window.clearInterval(id);
-  }, []);
-
-  const scrollToHow = () => {
-    document.getElementById("landing-how")?.scrollIntoView({ behavior: "smooth" });
+  const handleSimulateGenerate = () => {
+    if (genState === "loading") return;
+    setGenState("loading");
+    window.setTimeout(() => setGenState("done"), 620);
   };
 
   return (
@@ -62,13 +61,6 @@ export function LandingView({
           </div>
 
           <div className="landing-nav-actions">
-            <button
-              type="button"
-              className="ctrl-pill landing-hide-xs"
-              onClick={scrollToHow}
-            >
-              <span>{tr(lang, "landing_nav_how")}</span>
-            </button>
             <button type="button" className="ctrl-pill" onClick={onToggleLang} title="Langue">
               <span className={lang === "fr" ? "lang-active" : "lang-inactive"}>FR</span>
               <span className="sep">|</span>
@@ -78,29 +70,31 @@ export function LandingView({
               type="button"
               className="ctrl-pill"
               onClick={onToggleTheme}
-              aria-label={theme === "dark" ? tr(lang, "theme_to_light") : tr(lang, "theme_to_dark")}
+              aria-label={theme === "dark" ? (isEn ? "Light mode" : "Mode clair") : (isEn ? "Dark mode" : "Mode sombre")}
             >
               <MorphIcon morphKey={theme}>
                 {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
               </MorphIcon>
             </button>
-            <ActionButton
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={onGoLogin}
-            >
-              {tr(lang, "landing_nav_login")}
+            <ActionButton type="button" variant="primary" size="sm" onClick={onGoLogin}>
+              {isEn ? "Sign in" : "Se connecter"}
             </ActionButton>
           </div>
         </div>
       </header>
 
-      <main className="landing-main">
-        <section className="landing-hero">
+      <main className="landing-main lv2-main">
+        {/* 1. Haut de page : L'essentiel en 2 secondes */}
+        <section className="landing-hero lv2-hero">
           <div className="landing-hero-copy">
-            <h1 className="font-editorial">{tr(lang, "landing_hero_title")}</h1>
-            <p className="landing-hero-desc">{tr(lang, "landing_hero_desc")}</p>
+            <h1 className="font-editorial">
+              {isEn ? "Bring your absent bettors back." : "Faites revenir vos parieurs absents."}
+            </h1>
+            <p className="landing-hero-desc">
+              {isEn
+                ? "Your poster, your SMS and your list ready in 1 click."
+                : "Votre affiche, votre SMS et votre liste prêts en 1 clic."}
+            </p>
             <div className="landing-hero-ctas">
               <ActionButton
                 type="button"
@@ -110,197 +104,226 @@ export function LandingView({
                 icon={<ArrowRight size={17} />}
                 onClick={onGoLogin}
               >
-                {tr(lang, "landing_hero_cta")}
+                {isEn ? "Sign in" : "Se connecter"}
               </ActionButton>
-              <button type="button" className="landing-text-link" onClick={scrollToHow}>
-                {tr(lang, "landing_hero_secondary")}
-              </button>
             </div>
           </div>
 
-          <div className="landing-hero-visual" aria-label={tr(lang, "landing_demo_badge")}>
-            <div className="landing-demo-card">
-              <div className="landing-demo-head">
-                <span className="landing-demo-dot" />
-                <span>{tr(lang, "landing_demo_badge")}</span>
+          <div className="lv2-hero-preview">
+            <div className="lv2-lock-pill">
+              <Lock size={13} />
+              <span>{isEn ? "Nothing leaves without your approval" : "Rien ne part sans votre accord"}</span>
+            </div>
+
+            <div className="lv2-triptych">
+              {/* Miniature affiche Arsenal vs Liverpool */}
+              <div className="lv2-mini-poster">
+                <div className="lv2-poster-top">
+                  <span className="lv2-live-tag">LIVE</span>
+                  <span className="lv2-league-tag">EPL</span>
+                </div>
+                <div className="lv2-poster-match">
+                  <strong>Arsenal</strong>
+                  <span className="lv2-vs">VS</span>
+                  <strong>Liverpool</strong>
+                </div>
+                <div className="lv2-poster-odds">
+                  <span>2.15</span>
+                  <span>3.40</span>
+                  <span>3.20</span>
+                </div>
               </div>
 
-              <div className="landing-demo-steps">
-                <button
-                  type="button"
-                  className={`landing-demo-step ${heroStep === 0 ? "is-active" : heroStep > 0 ? "is-done" : ""}`}
-                  onClick={() => setHeroStep(0)}
-                >
-                  <span className="landing-step-icon">
-                    {heroStep > 0 ? <Check size={16} /> : <Users size={16} />}
-                  </span>
-                  <div className="landing-step-copy">
-                    <strong>{tr(lang, "landing_demo_step_1_title")}</strong>
-                    <span>{tr(lang, "landing_demo_step_1_sub")}</span>
-                  </div>
-                </button>
-
-                <div className={`landing-step-line ${heroStep >= 1 ? "is-lit" : ""}`} />
-
-                <button
-                  type="button"
-                  className={`landing-demo-step ${heroStep === 1 ? "is-active" : heroStep > 1 ? "is-done" : ""}`}
-                  onClick={() => setHeroStep(1)}
-                >
-                  <span className="landing-step-icon">
-                    {heroStep > 1 ? <Check size={16} /> : <Trophy size={16} />}
-                  </span>
-                  <div className="landing-step-copy">
-                    <strong>{tr(lang, "landing_demo_step_2_title")}</strong>
-                    <span>{tr(lang, "landing_demo_step_2_sub")}</span>
-                  </div>
-                </button>
-
-                <div className={`landing-step-line ${heroStep >= 2 ? "is-lit" : ""}`} />
-
-                <button
-                  type="button"
-                  className={`landing-demo-step ${heroStep === 2 ? "is-active" : ""}`}
-                  onClick={() => setHeroStep(2)}
-                >
-                  <span className="landing-step-icon">
-                    <Sparkles size={16} />
-                  </span>
-                  <div className="landing-step-copy">
-                    <strong>{tr(lang, "landing_demo_step_3_title")}</strong>
-                    <span>{tr(lang, "landing_demo_step_3_sub")}</span>
-                  </div>
-                </button>
+              {/* Bulle SMS */}
+              <div className="lv2-mini-sms">
+                <div className="lv2-sms-head">
+                  <MessageSquare size={12} />
+                  <span>SMS</span>
+                </div>
+                <p>
+                  {isEn
+                    ? "Arsenal vs Liverpool tonight! Place your bet on your site. 18+"
+                    : "Arsenal vs Liverpool ce soir ! Placez votre pari sur votre site. 18+"}
+                </p>
               </div>
 
-              <div className={`landing-demo-output ${heroStep === 2 ? "is-highlighted" : ""}`}>
-                <span className="landing-mini-pill">
-                  <ImageIcon size={13} /> {lang === "en" ? "Poster" : "Affiche"}
+              {/* Fichier Excel */}
+              <div className="lv2-mini-excel">
+                <span className="lv2-excel-icon">
+                  <FileSpreadsheet size={20} />
                 </span>
-                <span className="landing-mini-pill">
-                  <MessageSquare size={13} /> SMS
-                </span>
-                <span className="landing-mini-pill">
-                  <FileSpreadsheet size={13} /> Excel
+                <strong>{isEn ? "744_players.xlsx" : "744_joueurs.xlsx"}</strong>
+                <span className="lv2-excel-note">
+                  {isEn ? "Protected accounts out" : "Hors comptes sensibles"}
                 </span>
               </div>
             </div>
           </div>
         </section>
 
-        <section id="landing-how" className="landing-section">
-          <div className="landing-section-head">
-            <h2 className="font-editorial">{tr(lang, "landing_how_title")}</h2>
-            <p>{tr(lang, "landing_how_sub")}</p>
+        {/* 2. Comment ça marche : Frise en 3 icônes (zéro paragraphe) */}
+        <section id="landing-how" className="landing-section lv2-section">
+          <div className="landing-section-head lv2-center-head">
+            <h2 className="font-editorial">
+              {isEn ? "3 steps, zero hassle." : "3 étapes, zéro prise de tête."}
+            </h2>
           </div>
 
-          <div className="landing-cards-grid">
-            <article className="landing-info-card">
-              <div className="landing-card-visual">
-                <Users size={22} />
-                <span className="landing-visual-bar w1" />
-                <span className="landing-visual-bar w2" />
+          <div className="lv2-flow">
+            <div className="lv2-flow-step">
+              <div className="lv2-flow-icon">
+                <Filter size={24} />
               </div>
-              <h3>{tr(lang, "landing_card_1_title")}</h3>
-              <p>{tr(lang, "landing_card_1_desc")}</p>
-            </article>
+              <strong>{isEn ? "1. Kora sorts" : "1. Kora trie"}</strong>
+              <span>{isEn ? "Sets protected players aside." : "Écarte les joueurs à protéger."}</span>
+            </div>
 
-            <article className="landing-info-card">
-              <div className="landing-card-visual is-accent">
-                <ImageIcon size={22} />
-                <span className="landing-visual-bar w2" />
-                <span className="landing-visual-bar w1" />
-              </div>
-              <h3>{tr(lang, "landing_card_2_title")}</h3>
-              <p>{tr(lang, "landing_card_2_desc")}</p>
-            </article>
+            <div className="lv2-flow-arrow" aria-hidden="true">
+              <ArrowRight size={20} className="lv2-arrow-desktop" />
+              <ArrowDown size={20} className="lv2-arrow-mobile" />
+            </div>
 
-            <article className="landing-info-card">
-              <div className="landing-card-visual">
-                <ShieldCheck size={22} />
-                <span className="landing-visual-bar w1" />
-                <span className="landing-visual-bar w2" />
+            <div className="lv2-flow-step">
+              <div className="lv2-flow-icon is-accent">
+                <Gift size={24} />
               </div>
-              <h3>{tr(lang, "landing_card_3_title")}</h3>
-              <p>{tr(lang, "landing_card_3_desc")}</p>
-            </article>
+              <strong>{isEn ? "2. Kora prepares" : "2. Kora prépare"}</strong>
+              <span>{isEn ? "Creates poster, SMS and Excel." : "Crée l'affiche, le SMS et l'Excel."}</span>
+            </div>
+
+            <div className="lv2-flow-arrow" aria-hidden="true">
+              <ArrowRight size={20} className="lv2-arrow-desktop" />
+              <ArrowDown size={20} className="lv2-arrow-mobile" />
+            </div>
+
+            <div className="lv2-flow-step">
+              <div className="lv2-flow-icon">
+                <MousePointerClick size={24} />
+              </div>
+              <strong>{isEn ? "3. You confirm" : "3. Vous validez"}</strong>
+              <span>{isEn ? "You launch the sending." : "C'est vous qui lancez l'envoi."}</span>
+            </div>
           </div>
         </section>
 
-        <section className="landing-section">
-          <div className="landing-section-head">
-            <h2 className="font-editorial">{tr(lang, "landing_try_title")}</h2>
+        {/* 3. Vos outils : Faux écran interactif */}
+        <section className="landing-section lv2-section">
+          <div className="landing-section-head lv2-center-head">
+            <h2 className="font-editorial">
+              {isEn ? "One tool, three uses." : "Un outil, trois usages."}
+            </h2>
           </div>
 
-          <div className="landing-tabs-bar" role="tablist">
-            {(
-              [
-                ["campaign", tr(lang, "landing_tab_campaign"), Sparkles],
-                ["chat", tr(lang, "landing_tab_chat"), MessageSquare],
-                ["auto", tr(lang, "landing_tab_auto"), CalendarClock],
-              ] as [DemoTab, string, React.ComponentType<{ size?: number }>][]
-            ).map(([key, label, Icon]) => (
+          <div className="lv2-mock-window">
+            <div className="lv2-window-bar">
+              <div className="lv2-window-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </div>
+              <span className="lv2-window-title">Kora</span>
+              <span className="lv2-window-spacer" />
+            </div>
+
+            <div className="lv2-window-tabs" role="tablist">
               <button
-                key={key}
                 type="button"
                 role="tab"
-                aria-selected={demoTab === key}
-                className={`landing-tab-btn ${demoTab === key ? "is-active" : ""}`}
-                onClick={() => setDemoTab(key)}
+                aria-selected={demoTab === "campaign"}
+                className={`lv2-window-tab ${demoTab === "campaign" ? "is-active" : ""}`}
+                onClick={() => setDemoTab("campaign")}
               >
-                <Icon size={15} />
-                <span>{label}</span>
+                <Sparkles size={15} />
+                <span>{isEn ? "Prepare a campaign" : "Préparer une campagne"}</span>
               </button>
-            ))}
-          </div>
-
-          <div className="landing-tab-panel mask-reveal" key={demoTab}>
-            <div className="landing-tab-copy">
-              <h3>
-                {demoTab === "campaign"
-                  ? tr(lang, "landing_tab_campaign_title")
-                  : demoTab === "chat"
-                  ? tr(lang, "landing_tab_chat_title")
-                  : tr(lang, "landing_tab_auto_title")}
-              </h3>
-              <p>
-                {demoTab === "campaign"
-                  ? tr(lang, "landing_tab_campaign_desc")
-                  : demoTab === "chat"
-                  ? tr(lang, "landing_tab_chat_desc")
-                  : tr(lang, "landing_tab_auto_desc")}
-              </p>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={demoTab === "question"}
+                className={`lv2-window-tab ${demoTab === "question" ? "is-active" : ""}`}
+                onClick={() => setDemoTab("question")}
+              >
+                <Search size={15} />
+                <span>{isEn ? "Ask a question" : "Poser une question"}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={demoTab === "weekly"}
+                className={`lv2-window-tab ${demoTab === "weekly" ? "is-active" : ""}`}
+                onClick={() => setDemoTab("weekly")}
+              >
+                <CalendarClock size={15} />
+                <span>{isEn ? "Receive weekly" : "Recevoir chaque semaine"}</span>
+              </button>
             </div>
-            <div className="landing-tab-preview" aria-hidden="true">
+
+            <div className="lv2-window-body mask-reveal" key={demoTab}>
               {demoTab === "campaign" && (
-                <div className="landing-mock-box">
-                  <div className="landing-mock-line strong">{lang === "en" ? "Match poster ready" : "Affiche du match prête"}</div>
-                  <div className="landing-mock-line muted">{lang === "en" ? "« Arsenal vs Liverpool kicks off tonight. »" : "« Arsenal vs Liverpool commence ce soir. »"}</div>
-                  <div className="landing-mock-badge-row">
-                    <span className="landing-mini-pill">PNG</span>
-                    <span className="landing-mini-pill">SMS</span>
-                    <span className="landing-mini-pill">Excel</span>
+                <div className="lv2-tab-campaign">
+                  <ActionButton
+                    type="button"
+                    variant="primary"
+                    size="hero"
+                    status={genState === "loading" ? "loading" : "idle"}
+                    icon={<Sparkles size={18} />}
+                    onClick={handleSimulateGenerate}
+                  >
+                    {isEn ? "Generate" : "Générer"}
+                  </ActionButton>
+
+                  <div className={`lv2-gen-outputs ${genState === "done" ? "is-ready" : ""}`}>
+                    <div className="lv2-out-chip">
+                      <ImageIcon size={18} />
+                      <strong>PNG</strong>
+                    </div>
+                    <span className="lv2-plus">+</span>
+                    <div className="lv2-out-chip">
+                      <MessageSquare size={18} />
+                      <strong>SMS</strong>
+                    </div>
+                    <span className="lv2-plus">+</span>
+                    <div className="lv2-out-chip">
+                      <FileSpreadsheet size={18} />
+                      <strong>Excel</strong>
+                    </div>
                   </div>
                 </div>
               )}
-              {demoTab === "chat" && (
-                <div className="landing-mock-box">
-                  <div className="landing-mock-bubble user">
-                    {lang === "en" ? "Which sport is most popular?" : "Quel sport attire le plus de paris ?"}
+
+              {demoTab === "question" && (
+                <div className="lv2-tab-question">
+                  <div className="lv2-search-bar">
+                    <Search size={18} />
+                    <span>
+                      {isEn
+                        ? "Who did not bet this weekend?"
+                        : "Qui n'a pas parié ce week-end ?"}
+                    </span>
                   </div>
-                  <div className="landing-mock-bubble ai">
-                    {lang === "en" ? "Football leads this month with 62% of bets." : "Le football arrive en tête avec 62 % des mises."}
+                  <div className="lv2-answer-badge">
+                    <Check size={16} />
+                    <strong>{isEn ? "312 players" : "312 joueurs"}</strong>
                   </div>
                 </div>
               )}
-              {demoTab === "auto" && (
-                <div className="landing-mock-box">
-                  <div className="landing-mock-mail">
-                    <Mail size={16} />
-                    <span>{lang === "en" ? "Every Friday · 14:00" : "Chaque vendredi · 14:00"}</span>
-                  </div>
-                  <div className="landing-mock-line muted">
-                    {lang === "en" ? "Your campaign pack arrives straight in your inbox." : "Votre pack arrive directement dans votre boîte e-mail."}
+
+              {demoTab === "weekly" && (
+                <div className="lv2-tab-weekly">
+                  <div className="lv2-cal-alert">
+                    <span className="lv2-cal-icon">
+                      <Bell size={20} />
+                    </span>
+                    <div>
+                      <strong>
+                        {isEn
+                          ? "Monday 9am: your weekly pack is ready"
+                          : "Lundi 9h : votre pack de la semaine est prêt"}
+                      </strong>
+                      <span>
+                        {isEn ? "Poster, SMS and Excel list attached" : "Affiche, SMS et fichier Excel joints"}
+                      </span>
+                    </div>
                   </div>
                 </div>
               )}
@@ -308,9 +331,11 @@ export function LandingView({
           </div>
         </section>
 
-        <section className="landing-bottom-cta">
-          <h2 className="font-editorial">{tr(lang, "landing_bottom_title")}</h2>
-          <p>{tr(lang, "landing_bottom_desc")}</p>
+        {/* 4. Bas de page : Dernier clic */}
+        <section className="landing-bottom-cta lv2-bottom-cta">
+          <h2 className="font-editorial">
+            {isEn ? "Ready to save time?" : "Prêt à gagner du temps ?"}
+          </h2>
           <ActionButton
             type="button"
             variant="primary"
@@ -318,8 +343,21 @@ export function LandingView({
             icon={<ArrowRight size={17} />}
             onClick={onGoLogin}
           >
-            {tr(lang, "landing_hero_cta")}
+            {isEn ? "Sign in to my workspace" : "Se connecter à mon espace"}
           </ActionButton>
+          <div className="lv2-trust-badges">
+            <span>
+              <Lock size={13} /> {isEn ? "No sending without you" : "Aucun envoi sans vous"}
+            </span>
+            <span className="lv2-dot-sep" aria-hidden="true">•</span>
+            <span>
+              <ShieldCheck size={13} /> {isEn ? "Sensitive players protected" : "Joueurs sensibles protégés"}
+            </span>
+            <span className="lv2-dot-sep" aria-hidden="true">•</span>
+            <span>
+              <FileSpreadsheet size={13} /> {isEn ? "Excel file ready" : "Fichier Excel prêt"}
+            </span>
+          </div>
         </section>
       </main>
 
@@ -327,11 +365,11 @@ export function LandingView({
         <span>Kora · Assistant Marketing IA</span>
         <span className="sep" aria-hidden="true">·</span>
         <Link href="/privacy" className="legal-link">
-          {tr(lang, "legal_privacy")}
+          {isEn ? "Privacy" : "Confidentialité"}
         </Link>
         <span className="sep" aria-hidden="true">·</span>
         <Link href="/terms" className="legal-link">
-          {tr(lang, "legal_terms")}
+          {isEn ? "Terms" : "Conditions générales"}
         </Link>
       </footer>
     </div>

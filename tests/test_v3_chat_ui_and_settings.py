@@ -200,6 +200,49 @@ class TestV3ChatUiAndSettings(unittest.TestCase):
         self.assertEqual(d_en["language"], "en")
         self.assertNotIn("Bonjour !", d_en["message"]["content"])
 
+        # Questions courtes d'identité et d'usage -> réponse précise (jamais de salutation générique)
+        r_id = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "Qui es tu ?", "language": "fr"},
+            headers=headers,
+        )
+        self.assertEqual(r_id.status_code, 200, r_id.text)
+        self.assertEqual(r_id.json()["intent"], "general")
+        id_text = r_id.json()["message"]["content"]
+        self.assertIn("Kora", id_text)
+        self.assertNotIn("Salut !", id_text)
+        self.assertIn("\n- **", id_text)
+
+        r_role = self.client.post(
+            "/api/v1/workspace/plateforme-bet-1/chat/message",
+            json={"message": "À quoi sert cette plateforme ?", "language": "fr"},
+            headers=headers,
+        )
+        self.assertEqual(r_role.status_code, 200, r_role.text)
+        self.assertEqual(r_role.json()["intent"], "general")
+        self.assertIn("affiche", r_role.json()["message"]["content"].lower())
+
+        from app.agent.chat_orchestrator import _format_campaign_reply, _normalize_markdown_reply
+
+        normalized = _normalize_markdown_reply("Intro. - **Rôle** : A. - **Action** : B.")
+        self.assertIn("\n- **Rôle**", normalized)
+        self.assertIn("\n- **Action**", normalized)
+
+        camp_reply = _format_campaign_reply(
+            {
+                "title": "Arsenal vs Liverpool",
+                "target_segment": "Tous les profils",
+                "exported_targets_count": 744,
+                "sms_text": "Arsenal vs Liverpool ce soir sur Plateforme Bet 1 ! 18+",
+            },
+            tenant_name="Plateforme Bet 1",
+            is_en=False,
+            from_cache=True,
+        )
+        self.assertIn("Arsenal vs Liverpool", camp_reply)
+        self.assertIn("744", camp_reply)
+        self.assertIn("Plateforme Bet 1 ! 18+", camp_reply)
+
         r_auto = self.client.post(
             "/api/v1/workspace/plateforme-bet-1/chat/message",
             json={"message": "comment faire pour lancer une campagne automatique sur kora ?", "language": "fr"},
