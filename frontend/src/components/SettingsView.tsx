@@ -2,10 +2,11 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { CalendarClock, FileUp, Menu, PanelLeft, Save, Trash2, Upload } from "lucide-react";
+import { koraConfirm, koraToast } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { formatShortDay, tr } from "@/lib/i18n";
 import type { DataSourceType, Deliverables, Lang, PlanSummaryPayload, SettingsPayload } from "@/lib/types";
-import { CampaignProgressBar, HeaderBrandLogo, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
+import { ActionButton, CampaignProgressBar, HeaderBrandLogo, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -68,7 +69,9 @@ export function SettingsView({
   const [oddsMode, setOddsMode] = useState<"eco" | "full">("eco");
 
   const [saving, setSaving] = useState(false);
+  const [savedDone, setSavedDone] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
+  const [testDone, setTestDone] = useState(false);
   const [connStatus, setConnStatus] = useState<{ text: string; err: boolean } | null>(null);
   const [testingCamp, setTestingCamp] = useState(false);
   const [finishingCamp, setFinishingCamp] = useState(false);
@@ -152,6 +155,15 @@ export function SettingsView({
 
   const handleDeleteUpload = async (uploadId: string) => {
     if (!settings) return;
+    const confirmed = await koraConfirm({
+      title: tr(lang, "confirm_delete_csv_title"),
+      text: tr(lang, "confirm_delete_csv_desc"),
+      confirmText: tr(lang, "confirm_delete_btn"),
+      cancelText: tr(lang, "confirm_cancel"),
+      danger: true,
+    });
+    if (!confirmed) return;
+
     const previousHistory = settings.data_source.upload_history || [];
     const nextHistory = previousHistory.filter((item) => item.id !== uploadId);
     onSettingsUpdated?.({
@@ -159,18 +171,23 @@ export function SettingsView({
       data_source: { ...settings.data_source, upload_history: nextHistory },
     });
     try {
-      await apiFetch(
-        `/api/v1/workspace/${activeSlug}/settings/dataset-uploads/${uploadId}`,
-        { method: "DELETE" },
-        onUnauthorized
+      await koraToast.promise(
+        apiFetch(
+          `/api/v1/workspace/${activeSlug}/settings/dataset-uploads/${uploadId}`,
+          { method: "DELETE" },
+          onUnauthorized
+        ),
+        {
+          loading: tr(lang, "toast_deleting"),
+          success: tr(lang, "toast_upload_deleted"),
+          error: (err) => (err instanceof Error ? err.message : "Erreur"),
+        }
       );
-      onToast(tr(lang, "toast_upload_deleted"));
-    } catch (err) {
+    } catch {
       onSettingsUpdated?.({
         ...settings,
         data_source: { ...settings.data_source, upload_history: previousHistory },
       });
-      onToast(err instanceof Error ? err.message : "Erreur", true);
     }
   };
 
@@ -220,6 +237,8 @@ export function SettingsView({
       }
       onDirtyChange?.(false);
       triggerConfirmPulse(saveBtnRef.current, "teal");
+      setSavedDone(true);
+      window.setTimeout(() => setSavedDone(false), 1100);
       onToast(tr(lang, "toast_settings_saved"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Erreur", true);
@@ -239,6 +258,8 @@ export function SettingsView({
       );
       setConnStatus({ text: `${res.connected ? "● " : "× "}${res.message}`, err: !res.connected });
       if (res.connected) {
+        setTestDone(true);
+        window.setTimeout(() => setTestDone(false), 1100);
         window.setTimeout(() => triggerConfirmPulse(testPillRef.current, "teal"), 40);
       }
     } catch (err) {
@@ -314,22 +335,30 @@ export function SettingsView({
     const fd = new FormData();
     fd.append("file", file);
     try {
-      const res = await apiFetch<{ profiles_synced?: number }>(
-        `/api/v1/workspace/${activeSlug}/settings/upload-csv`,
-        { method: "POST", body: fd },
-        onUnauthorized
+      await koraToast.promise(
+        apiFetch<{ profiles_synced?: number }>(
+          `/api/v1/workspace/${activeSlug}/settings/upload-csv`,
+          { method: "POST", body: fd },
+          onUnauthorized
+        ),
+        {
+          loading: tr(lang, "toast_uploading_csv"),
+          success: (res) => {
+            const countText =
+              res.profiles_synced !== undefined
+                ? ` (${res.profiles_synced.toLocaleString(lang === "en" ? "en-US" : "fr-FR")} ${
+                    lang === "en" ? "players" : "joueurs"
+                  })`
+                : "";
+            return `${tr(lang, "toast_csv_saved")}${countText}`;
+          },
+          error: (err) => (err instanceof Error ? err.message : "Erreur"),
+        }
       );
       await onReloadSettings();
-      const countText =
-        res.profiles_synced !== undefined
-          ? ` (${res.profiles_synced.toLocaleString(lang === "en" ? "en-US" : "fr-FR")} ${
-              lang === "en" ? "players" : "joueurs"
-            })`
-          : "";
-      onToast(`${tr(lang, "toast_csv_saved")}${countText}`);
       window.setTimeout(() => void onReloadSettings(), 8000);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : "Erreur", true);
+    } catch {
+      // Déjà affiché par koraToast.promise
     } finally {
       setUploadingCsv(false);
       setUploadingFileName("");
@@ -424,17 +453,19 @@ export function SettingsView({
               <span>{tr(lang, "unsaved_changes")}</span>
             </span>
           )}
-          <button
+          <ActionButton
             ref={saveBtnRef}
             type="button"
             id="save-settings-btn"
-            className={`btn-primary ${saving ? "is-busy" : ""}`}
-            disabled={saving || !isTimeValid || !isApiUrlValid}
+            variant="primary"
+            status={saving ? "loading" : savedDone ? "done" : "idle"}
+            doneLabel={tr(lang, "done_short")}
+            disabled={!isTimeValid || !isApiUrlValid}
+            icon={<Save size={14} />}
             onClick={handleSave}
           >
-            <Save size={14} />
-            <span>{tr(lang, "save")}</span>
-          </button>
+            {tr(lang, "save")}
+          </ActionButton>
         </div>
       </div>
 
@@ -628,15 +659,17 @@ export function SettingsView({
 
           <div className="card-foot-row">
             <div className="test-inline">
-              <button
+              <ActionButton
                 type="button"
                 id="test-source-btn"
-                className={`btn-outline sm ${testingConn ? "is-busy" : ""}`}
-                disabled={testingConn}
+                variant="outline"
+                size="sm"
+                status={testingConn ? "loading" : testDone ? "done" : "idle"}
+                doneLabel={tr(lang, "done_short")}
                 onClick={handleTestConnection}
               >
                 {tr(lang, "test_connection")}
-              </button>
+              </ActionButton>
               {connStatus && (
                 <span ref={testPillRef} className={`conn-pill ${connStatus.err ? "err" : ""}`}>
                   {connStatus.text}

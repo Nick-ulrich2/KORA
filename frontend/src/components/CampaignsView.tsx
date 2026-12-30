@@ -15,6 +15,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { koraToast } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { formatShortDay, tr } from "@/lib/i18n";
 import type {
@@ -26,7 +27,14 @@ import type {
   PlanSummaryPayload,
   QuickPreparePayload,
 } from "@/lib/types";
-import { CampaignProgressBar, HeaderBrandLogo, PosterFlipLightbox, useElasticOverscroll } from "@/lib/ux";
+import {
+  ActionButton,
+  CampaignProgressBar,
+  HeaderBrandLogo,
+  PosterFlipLightbox,
+  TrackingSpinner,
+  useRubberBandRefresh,
+} from "@/lib/ux";
 
 const QUICK_REASONS_FR = [
   "Le match choisi ne parle pas à nos joueurs locaux.",
@@ -72,13 +80,13 @@ export function CampaignsView({
   onToast: (msg: string, isError?: boolean) => void;
   onUnauthorized: () => void;
 }) {
-  const scrollRef = useElasticOverscroll<HTMLElement>();
   const [loading, setLoading] = useState(!campaignsCache);
   const [filter, setFilter] = useState<"all" | CampaignLaunchStatus>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [evaluating, setEvaluating] = useState(false);
 
   const [preparing, setPreparing] = useState(false);
+  const [prepareDone, setPrepareDone] = useState(false);
   const [showProgress, setShowProgress] = useState(false);
   const [finishingProgress, setFinishingProgress] = useState(false);
   const [readyPack, setReadyPack] = useState<{
@@ -87,6 +95,7 @@ export function CampaignsView({
     posterTs: number;
   } | null>(null);
   const [sendingPackMail, setSendingPackMail] = useState(false);
+  const [packMailDone, setPackMailDone] = useState(false);
 
   const [reasonTarget, setReasonTarget] = useState<CampaignListItem | null>(null);
   const [reasonText, setReasonText] = useState("");
@@ -120,6 +129,15 @@ export function CampaignsView({
   useEffect(() => {
     void loadCampaigns(Boolean(campaignsCache));
   }, [activeSlug]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const {
+    ref: scrollRef,
+    pullProgress,
+    pullOffset,
+    refreshing: pullRefreshing,
+  } = useRubberBandRefresh<HTMLElement>(async () => {
+    await Promise.all([loadCampaigns(true), onReloadPlan()]);
+  });
 
   const recalcCounts = (list: CampaignListItem[]) => {
     const c = { proposed: 0, launched: 0, not_launched: 0 };
@@ -175,6 +193,8 @@ export function CampaignsView({
           ? tr(lang, "toast_cached_campaign_ready")
           : tr(lang, "toast_fresh_campaign_ready")
       );
+      setPrepareDone(true);
+      window.setTimeout(() => setPrepareDone(false), 1100);
     } catch (err) {
       setShowProgress(false);
       setFinishingProgress(false);
@@ -188,18 +208,26 @@ export function CampaignsView({
     if (!readyPack) return;
     setSendingPackMail(true);
     try {
-      const res = await apiFetch<{ message?: string }>(
-        `/api/v1/workspace/${activeSlug}/email-schedules/send-now`,
+      await koraToast.promise(
+        apiFetch<{ message?: string }>(
+          `/api/v1/workspace/${activeSlug}/email-schedules/send-now`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ campaign_id: readyPack.deliverables.campaign_id }),
+          },
+          onUnauthorized
+        ),
         {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ campaign_id: readyPack.deliverables.campaign_id }),
-        },
-        onUnauthorized
+          loading: tr(lang, "toast_sending_email"),
+          success: (res) => res.message || tr(lang, "toast_email_sent"),
+          error: (err) => (err instanceof Error ? err.message : "Erreur"),
+        }
       );
-      onToast(res.message || tr(lang, "toast_email_sent"));
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : "Erreur", true);
+      setPackMailDone(true);
+      window.setTimeout(() => setPackMailDone(false), 1100);
+    } catch {
+      // Déjà affiché par koraToast.promise
     } finally {
       setSendingPackMail(false);
     }
@@ -352,6 +380,29 @@ export function CampaignsView({
 
   return (
     <main id="view-campaigns" className="settings-screen" ref={scrollRef}>
+      <div
+        className="pull-refresh-slot"
+        style={{
+          height: pullRefreshing ? 46 : Math.min(54, pullOffset * 0.72),
+          opacity: pullRefreshing || pullProgress > 0.08 ? 1 : 0,
+        }}
+        aria-live="polite"
+      >
+        <div className="pull-refresh-pill">
+          <TrackingSpinner
+            progress={pullRefreshing ? undefined : pullProgress}
+            size={15}
+            strokeWidth={2.5}
+          />
+          <span>
+            {pullRefreshing
+              ? tr(lang, "pull_refreshing")
+              : pullProgress >= 1
+              ? tr(lang, "pull_release_refresh")
+              : tr(lang, "pull_to_refresh")}
+          </span>
+        </div>
+      </div>
       <div className="settings-header">
         <div className="settings-title-wrap">
           <button
@@ -379,20 +430,27 @@ export function CampaignsView({
           </div>
         </div>
         <div className="campaigns-header-actions">
-          <button
+          <ActionButton
             type="button"
             id="prepare-campaign-now-btn"
-            className={`btn-primary sm ${preparing ? "is-busy" : ""}`}
-            disabled={preparing}
+            variant="primary"
+            size="sm"
+            status={preparing ? "loading" : prepareDone ? "done" : "idle"}
+            doneLabel={tr(lang, "prog_done")}
+            icon={<Sparkles size={14} />}
             onClick={() => void handlePrepareNow()}
           >
-            <Sparkles size={14} />
-            <span>{tr(lang, "prepare_campaign_now")}</span>
-          </button>
-          <button type="button" className="btn-outline sm" onClick={onOpenWizard}>
-            <CalendarClock size={14} />
-            <span>{activePlan ? tr(lang, "plan_new_goal") : tr(lang, "plan_open_wizard")}</span>
-          </button>
+            {tr(lang, "prepare_campaign_now")}
+          </ActionButton>
+          <ActionButton
+            type="button"
+            variant="outline"
+            size="sm"
+            icon={<CalendarClock size={14} />}
+            onClick={onOpenWizard}
+          >
+            {activePlan ? tr(lang, "plan_new_goal") : tr(lang, "plan_open_wizard")}
+          </ActionButton>
         </div>
       </div>
 
@@ -453,15 +511,17 @@ export function CampaignsView({
                   <Download size={13} />
                   <span>{tr(lang, "download_pack")}</span>
                 </a>
-                <button
+                <ActionButton
                   type="button"
-                  className={`btn-primary xs ${sendingPackMail ? "is-busy" : ""}`}
-                  disabled={sendingPackMail}
+                  variant="primary"
+                  size="xs"
+                  status={sendingPackMail ? "loading" : packMailDone ? "done" : "idle"}
+                  doneLabel={tr(lang, "done_short")}
+                  icon={<Mail size={13} />}
                   onClick={() => void handleSendReadyPackEmail()}
                 >
-                  <Mail size={13} />
-                  <span>{tr(lang, "receive_by_email")}</span>
-                </button>
+                  {tr(lang, "receive_by_email")}
+                </ActionButton>
               </div>
             </div>
           </div>
@@ -629,15 +689,17 @@ export function CampaignsView({
 
                 <div className="campaign-actions-row">
                   <div className="campaign-feedback-btns">
-                    <button
+                    <ActionButton
                       type="button"
-                      className={`btn-primary xs ${busyId === cmp.campaign_id ? "is-busy" : ""}`}
-                      disabled={busyId === cmp.campaign_id || cmp.launch_status === "launched"}
+                      variant="primary"
+                      size="xs"
+                      status={busyId === cmp.campaign_id ? "loading" : "idle"}
+                      disabled={cmp.launch_status === "launched"}
+                      icon={<Check size={13} />}
                       onClick={() => void handleMarkLaunched(cmp.campaign_id)}
                     >
-                      <Check size={13} />
-                      <span>{tr(lang, "btn_mark_launched")}</span>
-                    </button>
+                      {tr(lang, "btn_mark_launched")}
+                    </ActionButton>
                     <button
                       type="button"
                       className="btn-outline xs"

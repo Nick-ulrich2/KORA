@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Toaster } from "react-hot-toast";
 import { CampaignPlanWizard } from "@/components/CampaignPlanWizard";
 import { CampaignsView } from "@/components/CampaignsView";
 import { ChatWorkspace } from "@/components/ChatWorkspace";
@@ -8,6 +9,7 @@ import { LoginView } from "@/components/LoginView";
 import { SettingsView } from "@/components/SettingsView";
 import { Sidebar } from "@/components/Sidebar";
 import { UsersView } from "@/components/UsersView";
+import { koraConfirm, koraToast } from "@/lib/alerts";
 import { apiFetch, subscribeSlowRequest, type SlowRequestPhase } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type {
@@ -22,11 +24,10 @@ import type {
   PlanSummaryPayload,
   SettingsPayload,
   Theme,
-  ToastItem,
   UserOut,
   ViewName,
 } from "@/lib/types";
-import { GlobalSlowProgressBar } from "@/lib/ux";
+import { AppLaunchSplash, GlobalSlowProgressBar } from "@/lib/ux";
 
 interface ThreadCacheEntry {
   messages: ChatMessage[];
@@ -62,8 +63,6 @@ export default function HomePage() {
   const [hasUnreadDeliverables, setHasUnreadDeliverables] = useState(false);
   const [contextFlash, setContextFlash] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
-  const [pendingView, setPendingView] = useState<ViewName | null>(null);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const threadCacheRef = useRef<Map<string, ThreadCacheEntry>>(new Map());
   const activeSlugRef = useRef<string>("");
@@ -79,11 +78,8 @@ export default function HomePage() {
   }, [activeThreadId]);
 
   const showToast = useCallback((message: string, isError = false) => {
-    const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev, { id, message, isError }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3400);
+    if (isError) koraToast.error(message);
+    else koraToast.success(message);
   }, []);
 
   const handleUnauthorized = useCallback(() => {
@@ -271,6 +267,15 @@ export default function HomePage() {
   const handleDeleteThread = async (threadId: string) => {
     const slug = activeSlugRef.current;
     if (!slug) return;
+    const confirmed = await koraConfirm({
+      title: tr(lang, "confirm_delete_thread_title"),
+      text: tr(lang, "confirm_delete_thread_desc"),
+      confirmText: tr(lang, "confirm_delete_btn"),
+      cancelText: tr(lang, "confirm_cancel"),
+      danger: true,
+    });
+    if (!confirmed) return;
+
     const previousThreads = threads;
     const cacheKey = `${slug}:${threadId}`;
     const previousCache = threadCacheRef.current.get(cacheKey);
@@ -289,17 +294,23 @@ export default function HomePage() {
     }
 
     try {
-      await apiFetch(
-        `/api/v1/workspace/${slug}/chat/threads/${threadId}`,
-        { method: "DELETE" },
-        handleUnauthorized
+      await koraToast.promise(
+        apiFetch(
+          `/api/v1/workspace/${slug}/chat/threads/${threadId}`,
+          { method: "DELETE" },
+          handleUnauthorized
+        ),
+        {
+          loading: tr(lang, "toast_deleting"),
+          success: tr(lang, "toast_thread_deleted"),
+          error: (err) => (err instanceof Error ? err.message : "Erreur"),
+        }
       );
-    } catch (err) {
+    } catch {
       if (activeSlugRef.current === slug) {
         if (previousCache) threadCacheRef.current.set(cacheKey, previousCache);
         setThreads(previousThreads);
       }
-      showToast(err instanceof Error ? err.message : "Erreur", true);
     }
   };
 
@@ -457,7 +468,17 @@ export default function HomePage() {
 
   const requestSwitchView = (v: ViewName) => {
     if (activeView === "settings" && v !== "settings" && settingsDirty) {
-      setPendingView(v);
+      void koraConfirm({
+        title: tr(lang, "unsaved_modal_title"),
+        text: tr(lang, "unsaved_modal_desc"),
+        confirmText: tr(lang, "unsaved_leave"),
+        cancelText: tr(lang, "unsaved_stay"),
+        danger: true,
+      }).then((leave) => {
+        if (!leave) return;
+        setSettingsDirty(false);
+        performSwitchView(v);
+      });
       return;
     }
     performSwitchView(v);
@@ -482,17 +503,10 @@ export default function HomePage() {
     }
   };
 
-  if (booting) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-[var(--bg)]">
-        <div className="doherty-spinner h-6 w-6" />
-      </div>
-    );
-  }
-
   return (
     <>
-      {!user ? (
+      <AppLaunchSplash booting={booting} subtitle="Kora V3" />
+      {!booting && !user ? (
         <LoginView
           lang={lang}
           theme={theme}
@@ -504,7 +518,7 @@ export default function HomePage() {
             await bootstrapWorkspace(authenticatedUser.tenant_slug);
           }}
         />
-      ) : (
+      ) : user ? (
         <div id="view-app" className="app-shell">
           {mobileMenuOpen && (
             <div
@@ -648,7 +662,7 @@ export default function HomePage() {
             />
           )}
         </div>
-      )}
+      ) : null}
 
       <CampaignPlanWizard
         open={wizardOpen}
@@ -664,36 +678,6 @@ export default function HomePage() {
         onUnauthorized={handleUnauthorized}
       />
 
-      {pendingView && (
-        <div className="modal-backdrop" onClick={() => setPendingView(null)}>
-          <div className="modal-card wizard-modal" onClick={(e) => e.stopPropagation()}>
-            <h2 style={{ fontSize: 18 }}>{tr(lang, "unsaved_modal_title")}</h2>
-            <p className="wizard-desc" style={{ marginBottom: 0 }}>{tr(lang, "unsaved_modal_desc")}</p>
-            <div className="wizard-footer">
-              <button
-                type="button"
-                className="btn-outline sm"
-                onClick={() => setPendingView(null)}
-              >
-                {tr(lang, "unsaved_stay")}
-              </button>
-              <button
-                type="button"
-                className="btn-primary sm"
-                onClick={() => {
-                  const target = pendingView;
-                  setPendingView(null);
-                  setSettingsDirty(false);
-                  performSwitchView(target);
-                }}
-              >
-                {tr(lang, "unsaved_leave")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       <GlobalSlowProgressBar
         phase={slowPhase}
         title={tr(lang, "global_slow_title")}
@@ -701,13 +685,14 @@ export default function HomePage() {
         doneLabel={tr(lang, "global_slow_done")}
       />
 
-      <div className="toast-container">
-        {toasts.map((toast) => (
-          <div key={toast.id} className={`toast ${toast.isError ? "err" : ""}`}>
-            {toast.message}
-          </div>
-        ))}
-      </div>
+      <Toaster
+        position="bottom-right"
+        gutter={10}
+        toastOptions={{
+          duration: 3400,
+          className: "kora-toast",
+        }}
+      />
     </>
   );
 }

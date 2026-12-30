@@ -332,13 +332,385 @@ export function GlobalSlowProgressBar({
 }
 
 /** Logo Kora affiché dans l'en-tête quand la barre latérale gauche est fermée ou sur mobile. */
-export function HeaderBrandLogo({ showOnDesktop }: { showOnDesktop: boolean }) {
+export function HeaderBrandLogo({ showOnDesktop = false }: { showOnDesktop?: boolean }) {
   return (
-    <div className={`kora-logo-wrap xs header-brand-logo ${showOnDesktop ? "show-desktop" : ""}`}>
+    <div
+      className={`kora-logo-wrap xs header-brand-logo ${showOnDesktop ? "show-desktop" : ""}`}
+      aria-label="Kora"
+    >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="kora-logo-img logo-for-light" src="/kora_logo_light_bg.png" alt="Kora" />
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="kora-logo-img logo-for-dark" src="/kora_logo_dark_bg.png" alt="Kora" />
     </div>
   );
+}
+
+/** Tracking spinner SVG : arc proportionnel au tirage (progress 0..1) ou boucle fluide. */
+export function TrackingSpinner({
+  progress,
+  size = 16,
+  strokeWidth = 2.4,
+  className = "",
+}: {
+  progress?: number;
+  size?: number;
+  strokeWidth?: number;
+  className?: string;
+}) {
+  const r = (24 - strokeWidth) / 2;
+  const circ = 2 * Math.PI * r;
+  const determinate = typeof progress === "number";
+  const clamped = determinate ? Math.max(0.06, Math.min(1, progress)) : 0.72;
+  const dashOffset = circ * (1 - clamped);
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      className={`kora-tracking-spinner ${determinate ? "is-tracking" : "is-spinning"} ${className}`}
+      aria-hidden="true"
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r={r}
+        stroke="currentColor"
+        strokeOpacity="0.22"
+        strokeWidth={strokeWidth}
+      />
+      <circle
+        cx="12"
+        cy="12"
+        r={r}
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeDasharray={circ}
+        strokeDashoffset={dashOffset}
+        className="kora-tracking-arc"
+      />
+    </svg>
+  );
+}
+
+/** Tracé vectoriel animé du monogramme R cramoisi de Kora (logo draw). */
+export function KoraLogoDraw({
+  size = 28,
+  className = "",
+}: {
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 40 40"
+      fill="none"
+      className={`kora-logo-draw ${className}`}
+      aria-hidden="true"
+    >
+      <path
+        d="M11 32V9.5C11 8.67 11.67 8 12.5 8H22.2C26.45 8 29.2 10.6 29.2 14.5C29.2 18.2 26.6 20.65 22.7 21H11.5"
+        stroke="currentColor"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="kora-draw-stroke"
+      />
+      <path
+        d="M19.8 21.2L29.6 32"
+        stroke="currentColor"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+        className="kora-draw-stroke is-accent"
+      />
+    </svg>
+  );
+}
+
+/** Écran de lancement scale + fade : le logo apparaît, se dessine, puis zoome doucement. */
+export function AppLaunchSplash({
+  booting,
+  subtitle = "Kora V3",
+}: {
+  booting: boolean;
+  subtitle?: string;
+}) {
+  const [phase, setPhase] = useState<"active" | "exiting" | "hidden">("active");
+  const minElapsedRef = useRef(false);
+  const bootingRef = useRef(booting);
+
+  useEffect(() => {
+    bootingRef.current = booting;
+  }, [booting]);
+
+  useEffect(() => {
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      if (!booting) setPhase("hidden");
+      return;
+    }
+
+    const minTimer = window.setTimeout(() => {
+      minElapsedRef.current = true;
+      if (!bootingRef.current) {
+        setPhase("exiting");
+      }
+    }, 480);
+
+    return () => window.clearTimeout(minTimer);
+  }, []);
+
+  useEffect(() => {
+    if (!booting && minElapsedRef.current && phase === "active") {
+      setPhase("exiting");
+    }
+  }, [booting, phase]);
+
+  useEffect(() => {
+    if (phase !== "exiting") return;
+    const exitTimer = window.setTimeout(() => setPhase("hidden"), 380);
+    return () => window.clearTimeout(exitTimer);
+  }, [phase]);
+
+  if (phase === "hidden") return null;
+
+  return (
+    <div
+      className={`app-launch-splash ${phase === "exiting" ? "is-exiting" : ""}`}
+      role="status"
+      aria-live="polite"
+      aria-label={subtitle}
+    >
+      <div className="app-launch-mark">
+        <div className="app-launch-badge">
+          <KoraLogoDraw size={30} className="app-launch-r" />
+        </div>
+        <div className="kora-logo-wrap md app-launch-wordmark">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="kora-logo-img logo-for-light" src="/kora_logo_light_bg.png" alt="Kora" />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img className="kora-logo-img logo-for-dark" src="/kora_logo_dark_bg.png" alt="Kora" />
+        </div>
+        <span className="app-launch-sub">{subtitle}</span>
+      </div>
+    </div>
+  );
+}
+
+/** Bouton tactile Kora : Press + Ripple + Morphing Load -> Done. */
+export interface ActionButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: "primary" | "outline" | "danger";
+  size?: "hero" | "md" | "sm" | "xs";
+  status?: "idle" | "loading" | "done";
+  doneLabel?: string;
+  icon?: React.ReactNode;
+  fullWidth?: boolean;
+}
+
+export const ActionButton = React.forwardRef<HTMLButtonElement, ActionButtonProps>(
+  function ActionButton(
+    {
+      variant = "primary",
+      size = "md",
+      status = "idle",
+      doneLabel,
+      icon,
+      fullWidth = false,
+      className = "",
+      disabled,
+      onPointerDown,
+      children,
+      ...rest
+    },
+    ref
+  ) {
+    const innerRef = useRef<HTMLButtonElement | null>(null);
+    const [ripples, setRipples] = useState<Array<{ id: number; x: number; y: number; s: number }>>([]);
+    const rippleSeq = useRef(0);
+
+    const setMergedRef = (node: HTMLButtonElement | null) => {
+      innerRef.current = node;
+      if (typeof ref === "function") ref(node);
+      else if (ref) ref.current = node;
+    };
+
+    const handlePointerDown = (ev: React.PointerEvent<HTMLButtonElement>) => {
+      onPointerDown?.(ev);
+      if (disabled || status === "loading") return;
+      const el = innerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const s = Math.max(rect.width, rect.height) * 1.45;
+      const id = ++rippleSeq.current;
+      const x = ev.clientX - rect.left - s / 2;
+      const y = ev.clientY - rect.top - s / 2;
+      setRipples((prev) => [...prev.slice(-2), { id, x, y, s }]);
+      window.setTimeout(() => {
+        setRipples((prev) => prev.filter((r) => r.id !== id));
+      }, 500);
+    };
+
+    const baseClass =
+      variant === "outline"
+        ? "btn-outline"
+        : variant === "danger"
+        ? "btn-danger-solid"
+        : "btn-primary";
+    const sizeClass = size === "hero" ? "hero-cta" : size === "md" ? "" : size;
+
+    return (
+      <button
+        ref={setMergedRef}
+        disabled={disabled || status === "loading"}
+        onPointerDown={handlePointerDown}
+        className={`kora-action-btn ${baseClass} ${sizeClass} ${fullWidth ? "full" : ""} is-${status} ${className}`.trim()}
+        {...rest}
+      >
+        <span className="btn-ripple-layer" aria-hidden="true">
+          {ripples.map((r) => (
+            <span
+              key={r.id}
+              className="btn-ripple-wave"
+              style={{ left: r.x, top: r.y, width: r.s, height: r.s }}
+            />
+          ))}
+        </span>
+
+        <span className={`btn-content-layer ${status === "idle" ? "is-active" : "is-hidden"}`}>
+          {icon}
+          <span className="btn-label">{children}</span>
+        </span>
+
+        {status === "loading" && (
+          <span className="btn-state-layer is-active" aria-hidden="true">
+            <TrackingSpinner size={size === "xs" ? 13 : 16} strokeWidth={2.4} />
+          </span>
+        )}
+
+        {status === "done" && (
+          <span className="btn-state-layer is-active btn-done-layer" aria-hidden="true">
+            <svg width={size === "xs" ? 14 : 17} height={size === "xs" ? 14 : 17} viewBox="0 0 24 24" fill="none">
+              <path
+                d="M5 12.8L9.8 17.5L19 7.5"
+                stroke="currentColor"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="check-draw-path"
+              />
+            </svg>
+            {doneLabel && <span className="btn-done-text">{doneLabel}</span>}
+          </span>
+        )}
+      </button>
+    );
+  }
+);
+
+/** Rubber-band overscroll + Pull-to-refresh tactile (mobile & desktop). */
+export function useRubberBandRefresh<T extends HTMLElement>(onRefresh?: () => Promise<void> | void) {
+  const ref = useRef<T | null>(null);
+  const [pullProgress, setPullProgress] = useState(0);
+  const [pullOffset, setPullOffset] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefreshRef = useRef(onRefresh);
+
+  useEffect(() => {
+    onRefreshRef.current = onRefresh;
+  }, [onRefresh]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let wheelOffset = 0;
+    let resetTimer: number | null = null;
+    let touchStartY: number | null = null;
+    let currentPull = 0;
+    const THRESHOLD = 68;
+
+    const releaseWheel = () => {
+      wheelOffset = 0;
+      el.classList.remove("rubber-dragging");
+      el.style.transform = "";
+    };
+
+    const onWheel = (ev: WheelEvent) => {
+      const atTop = el.scrollTop <= 0 && ev.deltaY < 0;
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && ev.deltaY > 0;
+      if (!atTop && !atBottom) return;
+      el.classList.add("rubber-target", "rubber-dragging");
+      const delta = Math.sign(-ev.deltaY) * Math.min(12, Math.abs(ev.deltaY) * 0.16);
+      wheelOffset = Math.max(-22, Math.min(22, wheelOffset + delta));
+      el.style.transform = `translateY(${wheelOffset.toFixed(1)}px)`;
+      if (resetTimer) window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(releaseWheel, 115);
+    };
+
+    const onTouchStart = (ev: TouchEvent) => {
+      if (el.scrollTop <= 0 && ev.touches.length === 1 && !refreshing) {
+        touchStartY = ev.touches[0].clientY;
+      } else {
+        touchStartY = null;
+      }
+    };
+
+    const onTouchMove = (ev: TouchEvent) => {
+      if (touchStartY === null || !onRefreshRef.current) return;
+      const dy = ev.touches[0].clientY - touchStartY;
+      if (dy <= 0) {
+        currentPull = 0;
+        setPullOffset(0);
+        setPullProgress(0);
+        return;
+      }
+      const resisted = Math.min(92, dy * 0.48);
+      currentPull = resisted;
+      setPullOffset(resisted);
+      setPullProgress(Math.min(1, resisted / THRESHOLD));
+    };
+
+    const onTouchEnd = () => {
+      if (touchStartY === null) return;
+      touchStartY = null;
+      if (currentPull >= THRESHOLD && onRefreshRef.current) {
+        setRefreshing(true);
+        setPullProgress(1);
+        setPullOffset(52);
+        Promise.resolve(onRefreshRef.current()).finally(() => {
+          window.setTimeout(() => {
+            setRefreshing(false);
+            setPullOffset(0);
+            setPullProgress(0);
+          }, 320);
+        });
+      } else {
+        setPullOffset(0);
+        setPullProgress(0);
+      }
+      currentPull = 0;
+    };
+
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+      if (resetTimer) window.clearTimeout(resetTimer);
+    };
+  }, [refreshing]);
+
+  return { ref, pullProgress, pullOffset, refreshing };
 }

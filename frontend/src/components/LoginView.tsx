@@ -3,10 +3,11 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Eye, EyeOff, Lock, Mail, Moon, ShieldCheck, Sun } from "lucide-react";
+import { koraInfoModal } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type { Lang, Theme, UserOut } from "@/lib/types";
-import { MorphIcon } from "@/lib/ux";
+import { ActionButton, MorphIcon } from "@/lib/ux";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -30,9 +31,8 @@ export function LoginView({
   const [honeypot, setHoneypot] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [showPw, setShowPw] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [submitStatus, setSubmitStatus] = useState<"idle" | "loading" | "done">("idle");
   const [error, setError] = useState("");
-  const [forgotOpen, setForgotOpen] = useState(false);
 
   const trimmedEmail = email.trim();
   const isEmailValid = EMAIL_RE.test(trimmedEmail);
@@ -51,7 +51,7 @@ export function LoginView({
     if (!isEmailValid || password.length === 0) {
       return;
     }
-    setBusy(true);
+    setSubmitStatus("loading");
     try {
       const res = await apiFetch<{ user: UserOut }>("/api/v1/auth/login", {
         method: "POST",
@@ -62,11 +62,11 @@ export function LoginView({
           remember_me: rememberMe,
         }),
       });
-      onAuthenticated(res.user);
+      setSubmitStatus("done");
+      window.setTimeout(() => onAuthenticated(res.user), 260);
     } catch (err) {
+      setSubmitStatus("idle");
       setError(err instanceof Error ? err.message : tr(lang, "login_failed"));
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -105,24 +105,47 @@ export function LoginView({
 
       <section className="auth-panel">
         <div className="auth-topbar">
-          <button type="button" className="ctrl-pill" onClick={onToggleLang} title="Langue">
-            <span className={lang === "fr" ? "lang-active" : "lang-inactive"}>FR</span>
-            <span className="sep">|</span>
-            <span className={lang === "en" ? "lang-active" : "lang-inactive"}>EN</span>
-          </button>
-          <button type="button" className="ctrl-pill" onClick={onToggleTheme}>
-            <MorphIcon morphKey={theme}>
-              {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-            </MorphIcon>
-            <span>{theme === "dark" ? tr(lang, "theme_to_light") : tr(lang, "theme_to_dark")}</span>
-          </button>
+          <div className="auth-mobile-brand">
+            <div className="kora-logo-wrap sm">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img className="kora-logo-img logo-for-light" src="/kora_logo_light_bg.png" alt="Kora" />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img className="kora-logo-img logo-for-dark" src="/kora_logo_dark_bg.png" alt="Kora" />
+            </div>
+          </div>
+          <div className="auth-topbar-controls">
+            <button type="button" className="ctrl-pill" onClick={onToggleLang} title="Langue">
+              <span className={lang === "fr" ? "lang-active" : "lang-inactive"}>FR</span>
+              <span className="sep">|</span>
+              <span className={lang === "en" ? "lang-active" : "lang-inactive"}>EN</span>
+            </button>
+            <button
+              type="button"
+              className="ctrl-pill"
+              onClick={onToggleTheme}
+              aria-label={theme === "dark" ? tr(lang, "theme_to_light") : tr(lang, "theme_to_dark")}
+            >
+              <MorphIcon morphKey={theme}>
+                {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+              </MorphIcon>
+              <span className="hidden sm:inline">
+                {theme === "dark" ? tr(lang, "theme_to_light") : tr(lang, "theme_to_dark")}
+              </span>
+            </button>
+          </div>
         </div>
 
-        <div className="auth-card mask-reveal">
-          <div className="auth-card-head">
-            <h1>{tr(lang, "auth_title")}</h1>
-            <p>{tr(lang, "auth_subtitle")}</p>
+        <div className="auth-main-stack">
+          <div className="auth-mobile-hero mask-reveal">
+            <h2>{tr(lang, "auth_mobile_headline")}</h2>
+            <p>{tr(lang, "auth_mobile_sub")}</p>
           </div>
+
+          <div className="auth-card mask-reveal">
+            <div className="auth-card-head">
+              <h1>{tr(lang, "auth_title")}</h1>
+              <p>{tr(lang, "auth_subtitle")}</p>
+            </div>
 
           <form onSubmit={handleSubmit} autoComplete="on" noValidate>
             <div className="sr-honeypot" aria-hidden="true">
@@ -174,7 +197,13 @@ export function LoginView({
                 <button
                   type="button"
                   className="link-btn crimson"
-                  onClick={() => setForgotOpen(true)}
+                  onClick={() =>
+                    void koraInfoModal({
+                      title: tr(lang, "forgot_modal_title"),
+                      text: tr(lang, "forgot_modal_desc"),
+                      confirmText: tr(lang, "close"),
+                    })
+                  }
                 >
                   {tr(lang, "forgot_password")}
                 </button>
@@ -227,20 +256,23 @@ export function LoginView({
 
             {error && <div className="form-error">{error}</div>}
 
-            <button
+            <ActionButton
               type="submit"
               id="login-submit-btn"
-              className={`btn-primary hero-cta ${busy ? "is-busy" : ""}`}
-              disabled={busy}
+              variant="primary"
+              size="hero"
+              status={submitStatus}
+              doneLabel={tr(lang, "done_short")}
+              icon={<ArrowRight size={16} />}
             >
-              <span>{tr(lang, "sign_in")}</span>
-              {!busy && <ArrowRight size={17} />}
-            </button>
+              {tr(lang, "sign_in")}
+            </ActionButton>
           </form>
 
           <div className="auth-footer-note">
             <ShieldCheck size={14} className="shield-teal" />
             <span>{tr(lang, "auth_security_note")}</span>
+          </div>
           </div>
         </div>
 
@@ -256,18 +288,6 @@ export function LoginView({
           </Link>
         </footer>
       </section>
-
-      {forgotOpen && (
-        <div className="modal-backdrop" onClick={() => setForgotOpen(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3>{tr(lang, "forgot_modal_title")}</h3>
-            <p>{tr(lang, "forgot_modal_desc")}</p>
-            <button type="button" className="btn-primary full" onClick={() => setForgotOpen(false)}>
-              {tr(lang, "close")}
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -13,12 +13,15 @@ import {
   PanelRight,
   Pencil,
 } from "lucide-react";
+import { koraToast } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type { ChatMessage, Deliverables, Lang, SettingsPayload } from "@/lib/types";
 import {
+  ActionButton,
   CampaignProgressBar,
   HeaderBrandLogo,
+  KoraLogoDraw,
   MorphIcon,
   PosterFlipLightbox,
   triggerConfirmPulse,
@@ -168,7 +171,9 @@ export function ChatWorkspace({
   const [smsText, setSmsText] = useState("");
   const [copiedFlag, setCopiedFlag] = useState(false);
   const [savingSms, setSavingSms] = useState(false);
+  const [savedSmsDone, setSavedSmsDone] = useState(false);
   const [sendingMail, setSendingMail] = useState(false);
+  const [sentMailDone, setSentMailDone] = useState(false);
   const [dohertyStep, setDohertyStep] = useState(1);
   const [posterTick, setPosterTick] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -235,6 +240,8 @@ export function ChatWorkspace({
       );
       onUpdateDeliverables({ ...deliverables, sms_text: smsText });
       triggerConfirmPulse(smsSaveBtnRef.current, "teal");
+      setSavedSmsDone(true);
+      window.setTimeout(() => setSavedSmsDone(false), 1100);
       onToast(tr(lang, "toast_sms_saved"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Erreur", true);
@@ -247,19 +254,27 @@ export function ChatWorkspace({
     if (!deliverables) return;
     setSendingMail(true);
     try {
-      const res = await apiFetch<{ message?: string }>(
-        `/api/v1/workspace/${activeSlug}/email-schedules/send-now`,
+      await koraToast.promise(
+        apiFetch<{ message?: string }>(
+          `/api/v1/workspace/${activeSlug}/email-schedules/send-now`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ campaign_id: deliverables.campaign_id }),
+          },
+          onUnauthorized
+        ),
         {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ campaign_id: deliverables.campaign_id }),
-        },
-        onUnauthorized
+          loading: tr(lang, "toast_sending_email"),
+          success: (res) => res.message || tr(lang, "toast_email_sent"),
+          error: (err) => (err instanceof Error ? err.message : "Erreur"),
+        }
       );
       triggerConfirmPulse(mailBtnRef.current, "teal");
-      onToast(res.message || tr(lang, "toast_email_sent"));
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : "Erreur", true);
+      setSentMailDone(true);
+      window.setTimeout(() => setSentMailDone(false), 1100);
+    } catch {
+      // Déjà affiché par koraToast.promise
     } finally {
       setSendingMail(false);
     }
@@ -327,8 +342,8 @@ export function ChatWorkspace({
         <div id="chat-messages" className="chat-messages" ref={chatScrollRef}>
           {loadingThread ? (
             <div className="doherty-thinking mask-reveal">
-              <div className="doherty-head">
-                <span className="doherty-spinner" />
+              <div className="doherty-head thread-loading-row">
+                <KoraLogoDraw size={20} className="is-loop" />
                 <span>{tr(lang, "loading_thread")}</span>
               </div>
               <div className="doherty-bars">
@@ -641,15 +656,17 @@ export function ChatWorkspace({
                         </MorphIcon>
                         <span>{copiedFlag ? tr(lang, "copied_short") : tr(lang, "copy")}</span>
                       </button>
-                      <button
+                      <ActionButton
                         ref={smsSaveBtnRef}
                         type="button"
-                        className={`btn-primary sm ${savingSms ? "is-busy" : ""}`}
-                        disabled={savingSms}
+                        variant="primary"
+                        size="sm"
+                        status={savingSms ? "loading" : savedSmsDone ? "done" : "idle"}
+                        doneLabel={tr(lang, "done_short")}
                         onClick={handleSaveSms}
                       >
                         {tr(lang, "save_sms")}
-                      </button>
+                      </ActionButton>
                     </div>
                   </div>
                 </div>
@@ -736,17 +753,18 @@ export function ChatWorkspace({
                 <Download size={14} />
                 <span>{tr(lang, "download_pack")}</span>
               </a>
-              <button
+              <ActionButton
                 ref={mailBtnRef}
                 type="button"
                 id="send-pack-email-btn"
-                className={`btn-primary ${sendingMail ? "is-busy" : ""}`}
-                disabled={sendingMail}
+                variant="primary"
+                status={sendingMail ? "loading" : sentMailDone ? "done" : "idle"}
+                doneLabel={tr(lang, "done_short")}
+                icon={<Mail size={14} />}
                 onClick={handleSendEmail}
               >
-                <Mail size={14} />
-                <span>{tr(lang, "receive_by_email")}</span>
-              </button>
+                {tr(lang, "receive_by_email")}
+              </ActionButton>
             </div>
           </div>
         )}
