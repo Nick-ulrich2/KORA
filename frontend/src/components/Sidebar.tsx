@@ -1,24 +1,48 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  AlertCircle,
+  Bell,
+  CalendarClock,
+  CheckCircle2,
   ChevronDown,
+  Clock,
   Globe,
   Layers,
   LogOut,
   MessageSquare,
+  MessageSquareText,
   Moon,
   PanelLeft,
   Plus,
   Settings,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Users,
+  XCircle,
 } from "lucide-react";
 import { tr } from "@/lib/i18n";
-import type { ChatThread, Lang, SettingsPayload, Theme, UserOut, ViewName } from "@/lib/types";
+import type {
+  CampaignFilterValue,
+  ChatThread,
+  Lang,
+  SettingsPayload,
+  Theme,
+  UserOut,
+  ViewName,
+} from "@/lib/types";
 import { MorphIcon, useElasticOverscroll } from "@/lib/ux";
+
+export interface SidebarCampaignCounts {
+  proposed: number;
+  launched: number;
+  not_launched: number;
+  justified: number;
+  unjustified: number;
+}
 
 export function Sidebar({
   lang,
@@ -27,7 +51,9 @@ export function Sidebar({
   settings,
   activeSlug,
   activeView,
-  unreadNotifications,
+  unreadNotifications = 0,
+  campaignCounts,
+  activeCampaignFilter = "all",
   switchingTenant,
   threads,
   activeThreadId,
@@ -39,6 +65,10 @@ export function Sidebar({
   onOpenThread,
   onDeleteThread,
   onSwitchView,
+  onOpenCampaignFilter,
+  onQuickPrepareCampaign,
+  onOpenCampaignWizard,
+  onOpenNotifications,
   onToggleLang,
   onToggleTheme,
   onLogout,
@@ -50,6 +80,8 @@ export function Sidebar({
   activeSlug: string;
   activeView: ViewName;
   unreadNotifications?: number;
+  campaignCounts?: SidebarCampaignCounts;
+  activeCampaignFilter?: CampaignFilterValue;
   switchingTenant?: boolean;
   threads: ChatThread[];
   activeThreadId: string | null;
@@ -61,13 +93,20 @@ export function Sidebar({
   onOpenThread: (id: string) => void;
   onDeleteThread: (id: string) => void;
   onSwitchView: (v: ViewName) => void;
+  onOpenCampaignFilter: (filter: CampaignFilterValue) => void;
+  onQuickPrepareCampaign: () => void;
+  onOpenCampaignWizard: () => void;
+  onOpenNotifications: () => void;
   onToggleLang: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
 }) {
   const threadsRef = useElasticOverscroll<HTMLDivElement>();
+  const campaignsBtnRef = useRef<HTMLButtonElement | null>(null);
   const [chatSubOpen, setChatSubOpen] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [campaignsMenuOpen, setCampaignsMenuOpen] = useState(false);
+  const [campaignsMenuTop, setCampaignsMenuTop] = useState(140);
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -75,17 +114,28 @@ export function Sidebar({
   }, []);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen && !campaignsMenuOpen) return;
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setMenuOpen(false);
+      if (ev.key === "Escape") {
+        setMenuOpen(false);
+        setCampaignsMenuOpen(false);
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [menuOpen]);
+  }, [menuOpen, campaignsMenuOpen]);
 
   const allowedTenants = settings?.allowed_tenants || [
     { slug: activeSlug, name: activeSlug },
   ];
+
+  const counts = campaignCounts || {
+    proposed: 0,
+    launched: 0,
+    not_launched: 0,
+    justified: 0,
+    unjustified: 0,
+  };
 
   const displayName = (user.full_name || user.email || "K").trim();
   const initial = displayName.charAt(0).toUpperCase() || "K";
@@ -98,10 +148,21 @@ export function Sidebar({
 
   const handleNavigate = (v: ViewName) => {
     setMenuOpen(false);
+    setCampaignsMenuOpen(false);
     onSwitchView(v);
   };
 
-  const menuOverlay =
+  const toggleCampaignsMenu = () => {
+    setMenuOpen(false);
+    if (!campaignsMenuOpen && campaignsBtnRef.current) {
+      const rect = campaignsBtnRef.current.getBoundingClientRect();
+      const maxTop = Math.max(16, window.innerHeight - 410);
+      setCampaignsMenuTop(Math.min(Math.max(16, Math.round(rect.top)), maxTop));
+    }
+    setCampaignsMenuOpen((v) => !v);
+  };
+
+  const settingsMenuOverlay =
     menuOpen && mounted
       ? createPortal(
           <div className="sb-menu-overlay" onClick={() => setMenuOpen(false)}>
@@ -123,6 +184,22 @@ export function Sidebar({
               >
                 <SlidersHorizontal size={17} />
                 <span>{tr(lang, "menu_platform_settings")}</span>
+              </button>
+              <button
+                type="button"
+                id="nav-notifications-btn"
+                role="menuitem"
+                className="sb-menu-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenNotifications();
+                }}
+              >
+                <Bell size={17} />
+                <span>{tr(lang, "menu_notifications")}</span>
+                {unreadNotifications > 0 && (
+                  <span className="sb-menu-badge">{unreadNotifications}</span>
+                )}
               </button>
               {user.role === "group_admin" && (
                 <button
@@ -183,6 +260,136 @@ export function Sidebar({
                 <LogOut size={17} />
                 <span>{tr(lang, "logout")}</span>
               </button>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
+  const campaignsMenuOverlay =
+    campaignsMenuOpen && mounted
+      ? createPortal(
+          <div className="sb-menu-overlay" onClick={() => setCampaignsMenuOpen(false)}>
+            <div
+              className="sb-settings-menu sb-campaigns-menu"
+              style={{ top: `${campaignsMenuTop}px`, bottom: "auto" }}
+              role="menu"
+              aria-label={tr(lang, "nav_campaigns")}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="sb-sheet-handle" aria-hidden="true" />
+
+              <div className="sb-menu-section-label">{tr(lang, "camp_menu_actions")}</div>
+              <button
+                type="button"
+                role="menuitem"
+                className="sb-menu-item"
+                onClick={() => {
+                  setCampaignsMenuOpen(false);
+                  onQuickPrepareCampaign();
+                }}
+              >
+                <Sparkles size={17} />
+                <span>{tr(lang, "camp_menu_prepare_now")}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="sb-menu-item"
+                onClick={() => {
+                  setCampaignsMenuOpen(false);
+                  onOpenCampaignWizard();
+                }}
+              >
+                <CalendarClock size={17} />
+                <span>{tr(lang, "camp_menu_set_goals")}</span>
+              </button>
+
+              <div className="sb-menu-divider" />
+
+              <div className="sb-menu-section-label">{tr(lang, "camp_menu_status")}</div>
+              <button
+                type="button"
+                role="menuitem"
+                className={`sb-menu-item ${
+                  activeView === "campaigns" && activeCampaignFilter === "proposed" ? "is-active" : ""
+                }`}
+                onClick={() => {
+                  setCampaignsMenuOpen(false);
+                  onOpenCampaignFilter("proposed");
+                }}
+              >
+                <Clock size={17} />
+                <span>{tr(lang, "camp_menu_proposed")}</span>
+                <span className="sb-menu-value">{counts.proposed}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={`sb-menu-item ${
+                  activeView === "campaigns" && activeCampaignFilter === "launched" ? "is-active" : ""
+                }`}
+                onClick={() => {
+                  setCampaignsMenuOpen(false);
+                  onOpenCampaignFilter("launched");
+                }}
+              >
+                <CheckCircle2 size={17} />
+                <span>{tr(lang, "camp_menu_launched")}</span>
+                <span className="sb-menu-value">{counts.launched}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={`sb-menu-item ${
+                  activeView === "campaigns" && activeCampaignFilter === "not_launched" ? "is-active" : ""
+                }`}
+                onClick={() => {
+                  setCampaignsMenuOpen(false);
+                  onOpenCampaignFilter("not_launched");
+                }}
+              >
+                <XCircle size={17} />
+                <span>{tr(lang, "camp_menu_not_launched")}</span>
+                <span className="sb-menu-value">{counts.not_launched}</span>
+              </button>
+
+              <div className="sb-menu-sublist">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`sb-menu-item sb-menu-subitem ${
+                    activeView === "campaigns" && activeCampaignFilter === "not_launched_justified"
+                      ? "is-active"
+                      : ""
+                  }`}
+                  onClick={() => {
+                    setCampaignsMenuOpen(false);
+                    onOpenCampaignFilter("not_launched_justified");
+                  }}
+                >
+                  <MessageSquareText size={15} />
+                  <span>{tr(lang, "camp_menu_justified")}</span>
+                  <span className="sb-menu-value">{counts.justified}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`sb-menu-item sb-menu-subitem ${
+                    activeView === "campaigns" && activeCampaignFilter === "not_launched_unjustified"
+                      ? "is-active"
+                      : ""
+                  }`}
+                  onClick={() => {
+                    setCampaignsMenuOpen(false);
+                    onOpenCampaignFilter("not_launched_unjustified");
+                  }}
+                >
+                  <AlertCircle size={15} />
+                  <span>{tr(lang, "camp_menu_unjustified")}</span>
+                  <span className="sb-menu-value">{counts.unjustified}</span>
+                </button>
+              </div>
             </div>
           </div>,
           document.body
@@ -250,14 +457,17 @@ export function Sidebar({
 
         <nav className="sb-main-nav" aria-label="Navigation principale" ref={threadsRef}>
           <button
+            ref={campaignsBtnRef}
             type="button"
             id="nav-campaigns-btn"
-            className={`nav-btn ${activeView === "campaigns" ? "active" : ""}`}
-            onClick={() => onSwitchView("campaigns")}
+            className={`nav-btn ${activeView === "campaigns" || campaignsMenuOpen ? "active" : ""}`}
+            aria-haspopup="menu"
+            aria-expanded={campaignsMenuOpen}
+            onClick={toggleCampaignsMenu}
           >
             <Layers size={15} />
             <span>{tr(lang, "nav_campaigns")}</span>
-            {Boolean(unreadNotifications && unreadNotifications > 0) && (
+            {unreadNotifications > 0 && (
               <span className="nav-notif-pill">{unreadNotifications}</span>
             )}
           </button>
@@ -339,7 +549,10 @@ export function Sidebar({
             className={`sb-user-bar ${menuOpen ? "is-open" : ""}`}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((v) => !v)}
+            onClick={() => {
+              setCampaignsMenuOpen(false);
+              setMenuOpen((v) => !v);
+            }}
           >
             <span className="sb-user-avatar" aria-hidden="true">
               {initial}
@@ -354,7 +567,8 @@ export function Sidebar({
           </button>
         </div>
       </aside>
-      {menuOverlay}
+      {campaignsMenuOverlay}
+      {settingsMenuOverlay}
     </>
   );
 }
