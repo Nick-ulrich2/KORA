@@ -73,20 +73,7 @@ export function LoginView({
   return (
     <div id="view-auth" className="auth-split">
       <aside className="auth-hero">
-        <div className="auth-hero-top">
-          <div className="kora-logo-wrap md">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="kora-logo-img logo-for-light" src="/kora_logo_light_bg.png" alt="Kora" />
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="kora-logo-img logo-for-dark" src="/kora_logo_dark_bg.png" alt="Kora" />
-          </div>
-        </div>
-
         <div className="auth-hero-center">
-          <div className="status-pill">
-            <span className="dot-teal" />
-            <span>{tr(lang, "hero_pill")}</span>
-          </div>
           <h2>{tr(lang, "hero_headline")}</h2>
           <p>{tr(lang, "hero_desc")}</p>
         </div>
@@ -136,6 +123,15 @@ export function LoginView({
         </div>
 
         <div className="auth-main-stack">
+          <div className="auth-desktop-brand">
+            <div className="kora-logo-wrap auth-lg">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img className="kora-logo-img logo-for-light" src="/kora_logo_light_bg.png" alt="Kora" />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img className="kora-logo-img logo-for-dark" src="/kora_logo_dark_bg.png" alt="Kora" />
+            </div>
+          </div>
+
           <div className="auth-mobile-hero mask-reveal">
             <h2>{tr(lang, "auth_mobile_headline")}</h2>
             <p>{tr(lang, "auth_mobile_sub")}</p>
@@ -192,22 +188,7 @@ export function LoginView({
             </div>
 
             <div className="field">
-              <div className="label-split">
-                <label htmlFor="login-password">{tr(lang, "password_label")}</label>
-                <button
-                  type="button"
-                  className="link-btn crimson"
-                  onClick={() =>
-                    void koraInfoModal({
-                      title: tr(lang, "forgot_modal_title"),
-                      text: tr(lang, "forgot_modal_desc"),
-                      confirmText: tr(lang, "close"),
-                    })
-                  }
-                >
-                  {tr(lang, "forgot_password")}
-                </button>
-              </div>
+              <label htmlFor="login-password">{tr(lang, "password_label")}</label>
               <div className="input-with-icons has-trail">
                 <span className="field-lead-icon">
                   <Lock size={15} />
@@ -244,15 +225,30 @@ export function LoginView({
               )}
             </div>
 
-            <label className="checkbox-row">
-              <input
-                id="login-remember"
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-              />
-              <span>{tr(lang, "remember_me")}</span>
-            </label>
+            <div className="auth-options-row">
+              <label className="checkbox-row">
+                <input
+                  id="login-remember"
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                />
+                <span>{tr(lang, "remember_me")}</span>
+              </label>
+              <button
+                type="button"
+                className="link-btn crimson"
+                onClick={() =>
+                  void koraInfoModal({
+                    title: tr(lang, "forgot_modal_title"),
+                    text: tr(lang, "forgot_modal_desc"),
+                    confirmText: tr(lang, "close"),
+                  })
+                }
+              >
+                {tr(lang, "forgot_password")}
+              </button>
+            </div>
 
             {error && <div className="form-error">{error}</div>}
 
@@ -277,7 +273,7 @@ export function LoginView({
         </div>
 
         <footer className="auth-version">
-          <span>Kora V3 · Assistant Marketing IA</span>
+          <span>Kora · Assistant Marketing IA</span>
           <span className="sep" aria-hidden="true">·</span>
           <Link href="/privacy" className="legal-link">
             {tr(lang, "legal_privacy")}

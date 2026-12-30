@@ -505,7 +505,7 @@ export default function HomePage() {
 
   return (
     <>
-      <AppLaunchSplash booting={booting} subtitle="Kora V3" />
+      <AppLaunchSplash booting={booting} subtitle="Kora" />
       {!booting && !user ? (
         <LoginView
           lang={lang}

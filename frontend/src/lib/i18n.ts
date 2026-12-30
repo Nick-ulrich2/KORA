@@ -44,7 +44,7 @@ export const I18N = {
     prompt_chip_sports: "Sur quels sports et jeux nos joueurs ont-ils le plus misé ?",
     chat_placeholder: "Parler à Kora...",
 
-    welcome_title: "Bienvenue sur Kora V3",
+    welcome_title: "Bienvenue sur Kora",
     welcome_desc:
       "Posez une question sur vos joueurs et les matchs en direct, ou demandez un pack campagne complet.",
     welcome_cta: "Préparer une campagne maintenant",
@@ -323,6 +323,15 @@ export const I18N = {
     pull_to_refresh: "Tirez pour actualiser",
     pull_release_refresh: "Relâchez pour actualiser",
     pull_refreshing: "Actualisation…",
+    menu_group_space: "Espace",
+    menu_group_prefs: "Préférences",
+    menu_group_account: "Compte",
+    menu_platform_settings: "Paramètres de la plateforme",
+    menu_theme: "Thème",
+    menu_language: "Langue",
+    menu_role_admin: "Admin",
+    menu_role_manager: "Manager",
+    menu_role_operator: "Opérateur",
   },
   en: {
     auth_title: "Sign in to Kora",
@@ -366,7 +375,7 @@ export const I18N = {
     prompt_chip_sports: "Which sports and games did our players bet on the most?",
     chat_placeholder: "Talk to Kora...",
 
-    welcome_title: "Welcome to Kora V3",
+    welcome_title: "Welcome to Kora",
     welcome_desc:
       "Ask a question about your players and live matches, or request a full campaign pack.",
     welcome_cta: "Prepare a campaign now",
@@ -645,6 +654,15 @@ export const I18N = {
     pull_to_refresh: "Pull to refresh",
     pull_release_refresh: "Release to refresh",
     pull_refreshing: "Refreshing…",
+    menu_group_space: "Workspace",
+    menu_group_prefs: "Preferences",
+    menu_group_account: "Account",
+    menu_platform_settings: "Platform settings",
+    menu_theme: "Theme",
+    menu_language: "Language",
+    menu_role_admin: "Admin",
+    menu_role_manager: "Manager",
+    menu_role_operator: "Operator",
   },
 } as const;
 

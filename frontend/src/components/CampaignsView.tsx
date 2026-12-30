@@ -403,16 +403,19 @@ export function CampaignsView({
           </span>
         </div>
       </div>
+      <div className="mobile-page-topbar">
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onOpenMobileMenu}
+          aria-label={tr(lang, "open_menu")}
+        >
+          <Menu size={20} />
+        </button>
+        <HeaderBrandLogo showOnDesktop={false} />
+      </div>
       <div className="settings-header">
         <div className="settings-title-wrap">
-          <button
-            type="button"
-            className="icon-btn mobile-menu-btn"
-            onClick={onOpenMobileMenu}
-            aria-label={tr(lang, "open_menu")}
-          >
-            <Menu size={18} />
-          </button>
           {leftCollapsed && (
             <button
               type="button"
@@ -423,7 +426,9 @@ export function CampaignsView({
               <PanelLeft size={18} />
             </button>
           )}
-          <HeaderBrandLogo showOnDesktop={leftCollapsed} />
+          <div className="desktop-only-logo">
+            <HeaderBrandLogo showOnDesktop={leftCollapsed} />
+          </div>
           <div>
             <h1>{tr(lang, "campaigns_title")}</h1>
             <p>{tr(lang, "campaigns_subtitle")}</p>

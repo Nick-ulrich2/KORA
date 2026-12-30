@@ -3548,3 +3548,368 @@ select.input-ok {
   align-items: center;
   gap: 10px;
 }
+
+/* =========================================================
+   POLISH PASS : SPLASH GÉANT R -> KORA, LOGIN DESKTOP OUVERT,
+   BARRE UTILISATEUR GEMINI + POPOVER/BOTTOM-SHEET & HEADERS MOBILES
+   ========================================================= */
+
+/* --- 1. Splash géant : R cramoisi seul en premier, puis K, O, A autour --- */
+.splash-kora-stage {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  line-height: 0;
+  animation: koraSplashFadeScale 0.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.splash-kora-img {
+  grid-area: 1 / 1;
+  height: clamp(62px, 12vw, 108px);
+  width: auto;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+/* Coordonnées mesurées sur kora_logo_dark_bg.png & kora_logo_light_bg.png : R = [49.4%, 71.8%] */
+.splash-kora-r {
+  clip-path: inset(0 28.2% 0 49.4%);
+  transform-origin: 60.6% 50%;
+  animation: koraRPop 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.splash-kora-full {
+  clip-path: inset(0 28.2% 0 49.4%);
+  animation: koraLettersExpand 0.46s cubic-bezier(0.22, 1, 0.36, 1) 0.24s forwards;
+}
+@keyframes koraSplashFadeScale {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes koraRPop {
+  0% { opacity: 0; transform: scale(0.64); }
+  70% { opacity: 1; transform: scale(1.06); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes koraLettersExpand {
+  0% { clip-path: inset(0 28.2% 0 49.4%); }
+  100% { clip-path: inset(0 0% 0 0%); }
+}
+.app-launch-splash.is-exiting .splash-kora-stage {
+  transform: scale(1.16);
+  opacity: 0;
+  transition: transform 0.34s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.28s ease;
+}
+
+/* --- 2. Login Desktop épuré (formulaire ouvert inspiré capture 1, mobile intact) --- */
+.auth-desktop-brand {
+  display: none;
+}
+.auth-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 14px 0 18px;
+}
+.auth-options-row .checkbox-row {
+  margin: 0;
+}
+.auth-options-row .link-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (min-width: 1101px) {
+  .auth-hero {
+    justify-content: space-between;
+    padding: 56px 60px 44px;
+  }
+  .auth-hero-center {
+    margin: auto 0;
+    max-width: 470px;
+  }
+  .auth-hero-center h2 {
+    font-size: clamp(38px, 3.6vw, 52px);
+    line-height: 1.07;
+    margin-bottom: 22px;
+  }
+  .auth-hero-center p {
+    font-size: 16px;
+    line-height: 1.65;
+  }
+  .auth-hero-meta {
+    padding-top: 26px;
+  }
+  .auth-desktop-brand {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 6px;
+  }
+  .kora-logo-wrap.auth-lg .kora-logo-img {
+    height: 36px;
+    width: auto;
+  }
+  .auth-main-stack {
+    max-width: 396px;
+    gap: 22px;
+  }
+  .auth-card {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    max-width: 396px;
+    border-radius: 0;
+  }
+  .auth-card-head {
+    text-align: center;
+    margin-bottom: 26px;
+  }
+  .auth-card-head h1 {
+    font-family: var(--font-display), Georgia, serif;
+    font-size: 36px;
+    font-weight: 500;
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+  }
+  .auth-card-head p {
+    font-size: 13.5px;
+    margin-top: 6px;
+  }
+  .auth-footer-note {
+    border-top: none;
+    margin-top: 16px;
+    padding-top: 4px;
+  }
+}
+
+/* --- 3. Barre utilisateur compacte en bas de Sidebar (style Gemini) --- */
+.sb-bottom-compact {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.sb-user-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  transition: background 0.14s ease;
+}
+.sb-user-bar:hover,
+.sb-user-bar.is-open {
+  background: var(--hover);
+}
+.sb-user-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--crimson);
+  color: #FFFFFF;
+  font-size: 13.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.sb-user-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.sb-user-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sb-user-role {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sb-gear-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform 0.22s ease, color 0.14s ease;
+}
+.sb-user-bar.is-open .sb-gear-icon {
+  color: var(--text);
+  transform: rotate(35deg);
+}
+
+/* Menu paramètres : Popover flottant (ordi) / Bottom Sheet (téléphone) */
+.sb-menu-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  background: transparent;
+}
+.sb-settings-menu {
+  position: fixed;
+  left: 254px;
+  bottom: 14px;
+  width: 276px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  padding: 10px 8px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: koraPopoverIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes koraPopoverIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.sb-sheet-handle {
+  display: none;
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  margin: 4px auto 12px;
+}
+.sb-menu-section-label {
+  padding: 6px 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--subtle);
+}
+.sb-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.sb-menu-item:hover {
+  background: var(--hover);
+}
+.sb-menu-item.is-active {
+  background: var(--active-nav);
+  color: var(--text);
+  font-weight: 600;
+}
+.sb-menu-item.is-danger:hover {
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+.sb-menu-value {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.sb-menu-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 6px 10px;
+}
+
+@media (max-width: 860px) {
+  .sb-menu-overlay {
+    background: rgba(6, 9, 16, 0.56);
+    animation: koraFadeIn 0.2s ease forwards;
+  }
+  .sb-settings-menu {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    border-radius: 24px 24px 0 0;
+    border-bottom: none;
+    border-left: none;
+    border-right: none;
+    padding: 8px 14px calc(22px + env(safe-area-inset-bottom, 0px));
+    animation: koraSheetUp 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .sb-sheet-handle {
+    display: block;
+  }
+  .sb-menu-item {
+    min-height: 46px;
+    font-size: 14.5px;
+    gap: 14px;
+    padding: 11px 14px;
+  }
+}
+@keyframes koraSheetUp {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+/* --- 4. Header mobile Chat épuré + respiration du composer --- */
+.chat-header {
+  padding: 12px 24px;
+  min-height: 58px;
+}
+.composer-zone {
+  padding: 10px 32px 28px;
+}
+@media (max-width: 860px) {
+  .chat-header {
+    padding: 12px 16px;
+    min-height: 58px;
+  }
+  .chat-header-title {
+    gap: 12px;
+  }
+  .chat-header-title .dot-teal,
+  .chat-header-name,
+  .chat-header-right .mode-badge,
+  #toggle-right-btn > span:not(.badge-dot) {
+    display: none !important;
+  }
+  #toggle-right-btn {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border-radius: 10px;
+    justify-content: center;
+  }
+  .composer-zone {
+    padding: 10px 16px calc(26px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* --- 5. Barre mobile dédiée au-dessus du titre (Campagnes / Réglages / Utilisateurs) --- */
+.mobile-page-topbar {
+  display: none;
+}
+.desktop-only-logo {
+  display: contents;
+}
+@media (max-width: 860px) {
+  .mobile-page-topbar {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 4px 0 14px;
+    margin-bottom: 8px;
+  }
+  .desktop-only-logo {
+    display: none !important;
+  }
+}
