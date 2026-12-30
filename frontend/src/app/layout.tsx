@@ -21,8 +21,8 @@ const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://kora.vercel.app";
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: "Kora V3 — Assistant Marketing iGaming",
-    template: "%s · Kora V3",
+    default: "Kora — Assistant Marketing iGaming",
+    template: "%s · Kora",
   },
   description:
     "Espace multi-plateformes pour interroger vos données joueurs en lecture seule et préparer vos campagnes marketing.",
@@ -33,8 +33,8 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website",
     locale: "fr_FR",
-    siteName: "Kora V3",
-    title: "Kora V3 — Assistant Marketing iGaming",
+    siteName: "Kora",
+    title: "Kora — Assistant Marketing iGaming",
     description:
       "Espace multi-plateformes pour interroger vos données joueurs en lecture seule et préparer vos campagnes marketing.",
     images: [
@@ -42,13 +42,13 @@ export const metadata: Metadata = {
         url: "/og-preview.png",
         width: 1200,
         height: 630,
-        alt: "Kora V3 — Assistant Marketing iGaming",
+        alt: "Kora — Assistant Marketing iGaming",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Kora V3 — Assistant Marketing iGaming",
+    title: "Kora — Assistant Marketing iGaming",
     description:
       "Espace multi-plateformes pour interroger vos données joueurs en lecture seule et préparer vos campagnes marketing.",
     images: ["/og-preview.png"],

@@ -432,10 +432,10 @@ export function KoraLogoDraw({
   );
 }
 
-/** Écran de lancement scale + fade : le logo apparaît, se dessine, puis zoome doucement. */
+/** Écran de lancement R -> KORA en très grand format (sans encadré ni sous-titre). */
 export function AppLaunchSplash({
   booting,
-  subtitle = "Kora V3",
+  subtitle = "Kora",
 }: {
   booting: boolean;
   subtitle?: string;
@@ -462,7 +462,7 @@ export function AppLaunchSplash({
       if (!bootingRef.current) {
         setPhase("exiting");
       }
-    }, 480);
+    }, 760);
 
     return () => window.clearTimeout(minTimer);
   }, []);
@@ -475,7 +475,7 @@ export function AppLaunchSplash({
 
   useEffect(() => {
     if (phase !== "exiting") return;
-    const exitTimer = window.setTimeout(() => setPhase("hidden"), 380);
+    const exitTimer = window.setTimeout(() => setPhase("hidden"), 360);
     return () => window.clearTimeout(exitTimer);
   }, [phase]);
 
@@ -488,17 +488,17 @@ export function AppLaunchSplash({
       aria-live="polite"
       aria-label={subtitle}
     >
-      <div className="app-launch-mark">
-        <div className="app-launch-badge">
-          <KoraLogoDraw size={30} className="app-launch-r" />
-        </div>
-        <div className="kora-logo-wrap md app-launch-wordmark">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="kora-logo-img logo-for-light" src="/kora_logo_light_bg.png" alt="Kora" />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="kora-logo-img logo-for-dark" src="/kora_logo_dark_bg.png" alt="Kora" />
-        </div>
-        <span className="app-launch-sub">{subtitle}</span>
+      <div className="splash-kora-stage" aria-hidden="true">
+        {/* Couche 1 : le R cramoisi apparaît seul en premier */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="splash-kora-img splash-kora-r logo-for-light" src="/kora_logo_light_bg.png" alt="" />
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="splash-kora-img splash-kora-r logo-for-dark" src="/kora_logo_dark_bg.png" alt="" />
+        {/* Couche 2 : les autres lettres (K, O, A) s'ouvrent autour du R */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="splash-kora-img splash-kora-full logo-for-light" src="/kora_logo_light_bg.png" alt="Kora" />
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="splash-kora-img splash-kora-full logo-for-dark" src="/kora_logo_dark_bg.png" alt="Kora" />
       </div>
     </div>
   );

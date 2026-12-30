@@ -320,7 +320,7 @@ export function ChatWorkspace({
             )}
             <HeaderBrandLogo showOnDesktop={leftCollapsed} />
             <span className="dot-teal" />
-            <span className="chat-header-name">{`Kora V3 · ${settings?.tenant_name || activeSlug}`}</span>
+            <span className="chat-header-name">{`Kora · ${settings?.tenant_name || activeSlug}`}</span>
           </div>
           <div className="chat-header-right">
             <span className="mode-badge">{tr(lang, "readonly_sql_badge")}</span>
@@ -372,7 +372,7 @@ export function ChatWorkspace({
                   <div className="ai-block mask-reveal">
                     <div className="ai-author">
                       <span className="ai-k-badge">K</span>
-                      <span>Kora V3</span>
+                      <span>Kora</span>
                     </div>
                     <FormattedMarkdown text={msg.content} />
 
