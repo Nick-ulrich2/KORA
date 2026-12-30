@@ -114,10 +114,6 @@ export function LandingView({
 
           <div className="lv3-stage">
             <div className="lv3-stage-glow" aria-hidden="true" />
-            <div className="lv3-lock-badge">
-              <Lock size={13} />
-              <span>{isEn ? "Nothing leaves without your approval" : "Rien ne part sans votre accord"}</span>
-            </div>
 
             <div className="lv3-artifact-row">
               {/* 1. Miniature d'affiche sportive réaliste */}
