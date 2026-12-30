@@ -2,10 +2,11 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, Menu, PanelLeft, Plus } from "lucide-react";
+import { koraConfirm, koraToast } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { tr } from "@/lib/i18n";
 import type { AdminUsersPayload, Lang, UserOut, UserRole } from "@/lib/types";
-import { HeaderBrandLogo, MorphIcon, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
+import { ActionButton, HeaderBrandLogo, MorphIcon, triggerConfirmPulse, useElasticOverscroll } from "@/lib/ux";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -41,11 +42,11 @@ export function UsersView({
   const [role, setRole] = useState<UserRole>("brand_manager");
   const [tenantSlug, setTenantSlug] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [submitDone, setSubmitDone] = useState(false);
   const [formErr, setFormErr] = useState("");
   const [resetTarget, setResetTarget] = useState<{ id: string; email: string } | null>(null);
   const [resetPwValue, setResetPwValue] = useState("");
   const [resetPwErr, setResetPwErr] = useState("");
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; email: string } | null>(null);
   const [modalBusy, setModalBusy] = useState(false);
 
   const existingEmails = new Set((data?.users || []).map((u) => u.email.toLowerCase()));
@@ -109,6 +110,8 @@ export function UsersView({
       setRecentEmail(createdEmail);
       window.setTimeout(() => setRecentEmail(null), 2600);
       triggerConfirmPulse(submitBtnRef.current, "teal");
+      setSubmitDone(true);
+      window.setTimeout(() => setSubmitDone(false), 1100);
       onToast(tr(lang, "toast_user_created"));
       await loadUsers();
     } catch (err) {
@@ -165,18 +168,27 @@ export function UsersView({
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
-    setModalBusy(true);
+  const handleRequestDelete = async (target: { id: string; email: string }) => {
+    const confirmed = await koraConfirm({
+      title: tr(lang, "confirm_delete_user_title"),
+      text: `${tr(lang, "confirm_delete_user")} (${target.email})`,
+      confirmText: tr(lang, "modal_delete_user_confirm"),
+      cancelText: tr(lang, "confirm_cancel"),
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
-      await apiFetch(`/api/v1/admin/users/${deleteTarget.id}`, { method: "DELETE" }, onUnauthorized);
-      setDeleteTarget(null);
-      onToast(tr(lang, "toast_user_deleted"));
+      await koraToast.promise(
+        apiFetch(`/api/v1/admin/users/${target.id}`, { method: "DELETE" }, onUnauthorized),
+        {
+          loading: tr(lang, "toast_deleting"),
+          success: tr(lang, "toast_user_deleted"),
+          error: (err) => (err instanceof Error ? err.message : "Erreur"),
+        }
+      );
       await loadUsers();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : "Erreur", true);
-    } finally {
-      setModalBusy(false);
+    } catch {
+      // Déjà affiché par koraToast.promise
     }
   };
 
@@ -330,16 +342,19 @@ export function UsersView({
 
             {formErr && <div className="form-error">{formErr}</div>}
 
-            <button
+            <ActionButton
               ref={submitBtnRef}
               type="submit"
               id="create-user-submit-btn"
-              className={`btn-primary full ${submitting ? "is-busy" : ""}`}
-              disabled={submitting || !canCreate}
+              variant="primary"
+              fullWidth
+              status={submitting ? "loading" : submitDone ? "done" : "idle"}
+              doneLabel={tr(lang, "done_short")}
+              disabled={!canCreate}
+              icon={<Plus size={14} />}
             >
-              <Plus size={14} />
-              <span>{tr(lang, "user_create_btn")}</span>
-            </button>
+              {tr(lang, "user_create_btn")}
+            </ActionButton>
           </form>
         </div>
 
@@ -422,7 +437,7 @@ export function UsersView({
                               type="button"
                               className="btn-danger-ghost"
                               disabled={isSelf}
-                              onClick={() => setDeleteTarget({ id: usr.id, email: usr.email })}
+                              onClick={() => void handleRequestDelete({ id: usr.id, email: usr.email })}
                             >
                               {tr(lang, "action_delete")}
                             </button>
@@ -472,30 +487,6 @@ export function UsersView({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {deleteTarget && (
-        <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
-          <div className="modal-card wizard-modal" onClick={(e) => e.stopPropagation()}>
-            <h2 style={{ fontSize: 18 }}>{tr(lang, "modal_delete_user_title")}</h2>
-            <p className="wizard-desc" style={{ marginBottom: 0 }}>
-              {`${tr(lang, "confirm_delete_user")} (${deleteTarget.email})`}
-            </p>
-            <div className="wizard-footer">
-              <button type="button" className="btn-outline sm" onClick={() => setDeleteTarget(null)}>
-                {tr(lang, "close")}
-              </button>
-              <button
-                type="button"
-                className={`btn-primary sm ${modalBusy ? "is-busy" : ""}`}
-                disabled={modalBusy}
-                onClick={() => void handleConfirmDelete()}
-              >
-                {tr(lang, "modal_delete_user_confirm")}
-              </button>
-            </div>
           </div>
         </div>
       )}
