@@ -59,6 +59,12 @@ _CONVERSATION_META_RE = re.compile(
     r"\b(résumé|resume|résume|summary|recap|récap|récapitule|de quoi on a parlé|cette conversation|nos échanges|reply in english|réponds en français|answer in french|in english please)\b",
     flags=re.IGNORECASE,
 )
+_IDENTITY_OR_ROLE_RE = re.compile(
+    r"(qui es[\s\-]?tu|who are you|présente[\s\-]?toi|presente[\s\-]?toi|introduce yourself|"
+    r"c['’]?est quoi kora|what is kora|[àa] quoi sert|what do you do|what can you do|"
+    r"que fais[\s\-]?tu|ton r[ôo]le|your role|tu es qui|tu fais quoi)",
+    flags=re.IGNORECASE,
+)
 _EN_MARKERS = re.compile(
     r"\b(how are you|hello|hi|hey|what|which|how many|who|when|where|can you|please|thanks|thank you|"
     r"players|active|inactive|sports|games|matches|odds|launch|prepare|campaign|poster|settings|email|help|doing|summary|english)\b",
@@ -188,6 +194,94 @@ def _format_offline_summary(history_text: str, lang: Literal["fr", "en"]) -> str
     return f"{header}\n\n{bullets}"
 
 
+def _normalize_markdown_reply(text: str) -> str:
+    """Corrige les puces collées sur une même ligne afin que le Markdown s'affiche proprement."""
+    clean = (text or "").strip()
+    if not clean:
+        return ""
+    clean = re.sub(r"(?<!\n)\s+-\s+\*\*", "\n- **", clean)
+    clean = re.sub(r":\s+-\s+", ":\n\n- ", clean)
+    clean = re.sub(r"\n{3,}", "\n\n", clean)
+    return clean
+
+
+def _format_identity_reply(tenant_name: str, lang: Literal["fr", "en"]) -> str:
+    if lang == "en":
+        return (
+            f"I am **Kora**, the marketing assistant connected to **{tenant_name}**.\n\n"
+            f"- **Player answers**: ask simple questions about your active players, inactive bettors or top sports using your real data.\n"
+            f"- **Ready campaign packs**: I prepare the poster, a short SMS and the Excel list with protected accounts excluded.\n"
+            f"- **You stay in control**: nothing is sent directly to players, you review and approve every campaign."
+        )
+    return (
+        f"Je suis **Kora**, l'assistant marketing dédié à **{tenant_name}**.\n\n"
+        f"- **Questions sur vos données** : je réponds avec les vrais chiffres sur vos joueurs actifs, vos absents ou vos sports les plus joués.\n"
+        f"- **Préparation de campagnes** : je crée l'affiche, le SMS court et le fichier Excel en écartant les comptes sensibles.\n"
+        f"- **Contrôle total** : rien ne part directement vers les joueurs, vous validez chaque envoi."
+    )
+
+
+def _format_campaign_reply(
+    deliverables: dict[str, Any] | None,
+    tenant_name: str,
+    is_en: bool,
+    from_cache: bool,
+) -> str:
+    if not deliverables:
+        return (
+            "Your campaign pack is ready on the right."
+            if is_en
+            else "Votre pack campagne est prêt à droite."
+        )
+    title = str(deliverables.get("title") or ("Featured match campaign" if is_en else "Campagne match phare")).strip()
+    segment = str(deliverables.get("target_segment") or ("All eligible players" if is_en else "Tous les profils éligibles")).strip()
+    count = int(deliverables.get("exported_targets_count") or 0)
+    sms_text = str(deliverables.get("sms_text") or "").strip()
+
+    if is_en:
+        intro = (
+            f"Here is the ready campaign for **{tenant_name}** (loaded instantly from cache):"
+            if from_cache
+            else f"I prepared a new campaign for **{tenant_name}**:"
+        )
+        lines = [
+            intro,
+            "",
+            f"- **Campaign**: {title}",
+            f"- **Audience**: {count} eligible players ({segment}, sensitive accounts excluded)",
+        ]
+        if sms_text:
+            lines.append(f"- **Ready SMS**: {sms_text}")
+        lines.extend(
+            [
+                "",
+                "Nothing has been sent to players. Open the pack on the right to preview the poster, download the files or click **Receive by email**.",
+            ]
+        )
+        return "\n".join(lines)
+
+    intro = (
+        f"Voici la campagne déjà prête pour **{tenant_name}** (chargée depuis le cache) :"
+        if from_cache
+        else f"J'ai préparé une nouvelle campagne pour **{tenant_name}** :"
+    )
+    lines = [
+        intro,
+        "",
+        f"- **Campagne** : {title}",
+        f"- **Cibles** : {count} joueurs éligibles ({segment}, comptes sensibles exclus)",
+    ]
+    if sms_text:
+        lines.append(f"- **SMS prêt** : {sms_text}")
+    lines.extend(
+        [
+            "",
+            "Rien n'est envoyé aux joueurs automatiquement. Consultez le pack à droite pour voir l'affiche, télécharger les fichiers ou cliquer sur **Recevoir par e-mail**.",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _general_reply_offline(
     message: str,
     tenant_name: str,
@@ -203,6 +297,8 @@ def _general_reply_offline(
             if is_en
             else "Pour repartir d'une page vide, clique sur **+ Nouvelle discussion** dans la barre de gauche."
         )
+    if _IDENTITY_OR_ROLE_RE.search(message or ""):
+        return _format_identity_reply(tenant_name, lang)
     if _DATASET_META_RE.search(message or ""):
         return _format_dataset_schema_reply(lang)
     if _CONVERSATION_META_RE.search(message or ""):
@@ -237,6 +333,10 @@ def _detect_intent_heuristic(
     low = (message or "").strip().lower()
     if low in {"clear", "/clear", "reset", "effacer", "vider"}:
         return ChatTurnPlan(intent="general", direct_reply=_general_reply_offline(message, tenant_name, lang, history_text))
+
+    # Questions d'identité ou de rôle ("Qui es tu ?", "À quoi sert cette plateforme ?") -> réponse directe précise.
+    if _IDENTITY_OR_ROLE_RE.search(message or ""):
+        return ChatTurnPlan(intent="general", direct_reply=_format_identity_reply(tenant_name, lang))
 
     # Questions sur les variables/features du dataset -> JAMAIS de SQL joueur parasite.
     if _DATASET_META_RE.search(message or ""):
@@ -287,7 +387,8 @@ def _detect_intent_heuristic(
         return ChatTurnPlan(intent="campaign", wants_live_match=wants_live, needs_live_sports=wants_live)
     if has_analytics:
         return ChatTurnPlan(intent="analytics", wants_live_match=wants_live, needs_live_sports=wants_live)
-    if any(p in low for p in smalltalk_phrases) or len(low) <= 12:
+    is_question = "?" in low or bool(re.search(r"\b(qui|quoi|who|what|pourquoi|why)\b", low))
+    if any(p in low for p in smalltalk_phrases) or (len(low) <= 12 and not is_question):
         return ChatTurnPlan(intent="general", direct_reply=_general_reply_offline(message, tenant_name, lang, history_text))
     return ChatTurnPlan(intent="analytics", wants_live_match=wants_live, needs_live_sports=wants_live)
 
@@ -352,7 +453,9 @@ def _plan_turn(
     if low in {"clear", "/clear", "reset", "effacer", "vider"}:
         return ChatTurnPlan(intent="general", direct_reply=_general_reply_offline(message, tenant_name, lang, history_text))
 
-    # Garde-fou déterministe ultra-rapide : les questions schéma/variables ne passent JAMAIS par SQL.
+    # Garde-fou déterministe ultra-rapide : identité, rôle et schéma/variables ne passent JAMAIS par SQL.
+    if _IDENTITY_OR_ROLE_RE.search(message or ""):
+        return ChatTurnPlan(intent="general", direct_reply=_format_identity_reply(tenant_name, lang))
     if _DATASET_META_RE.search(message or ""):
         return ChatTurnPlan(intent="general", direct_reply=_format_dataset_schema_reply(lang))
 
@@ -384,9 +487,9 @@ def _plan_turn(
                 f"Nouveau message : {message}"
             ),
             system_prompt=(
-                "Tu es Kora, assistant marketing IA & data analyst senior pour plateformes de paris sportifs.\n"
-                "RÈGLE D'OR D'ORDRE & CLARTÉ : commence toujours par 1 phrase directe, puis organise en puces Markdown (`- **Titre** : valeur`).\n"
-                "STYLE NATUREL (ZÉRO TIC IA) : évite tout chiasme, tout tricolon (triplets rythmiques), toute parataxe hachée, toute queue de phrase en « -ant » et toute tournure « ce n'est pas X, c'est Y ».\n\n"
+                "Tu es Kora, assistant marketing dédié aux plateformes de paris sportifs.\n"
+                "RÈGLE D'ORDRE & PRÉCISION : réponds directement à la question exacte posée dès la première phrase (jamais de salutation générique à côté de la question). Pour toute liste, mets chaque puce sur sa propre ligne avec `\\n- **Titre** : valeur`.\n"
+                "STYLE NATUREL (ZÉRO TIC IA) : évite tout chiasme, tout tricolon, toute parataxe hachée, toute queue de phrase en « -ant » et toute tournure « ce n'est pas X, c'est Y ».\n\n"
                 "Classe l'intention EN TENANT COMPTE de l'historique :\n"
                 "- `general` (AUCUNE requête SQL !) pour :\n"
                 "  1) Salutations, remerciements, aide sur Kora.\n"
@@ -775,9 +878,7 @@ def handle_chat_message(
                     }
                 )
                 reply_parts.append(
-                    "Here is the pre-prepared campaign for the featured match. Preview it on the right, download it locally, or click **Receive by email**."
-                    if is_en
-                    else "Voici la campagne déjà prête sur le match phare du moment. Tu peux la consulter à droite, la télécharger sur place ou cliquer sur **Recevoir par e-mail**."
+                    _format_campaign_reply(deliverables, tenant_name, is_en, from_cache=True)
                 )
             else:
                 # Mode interactif rapide (< 15s) : cache Odds récent + 7 contrôles QA déterministes actifs.
@@ -826,9 +927,7 @@ def handle_chat_message(
                         }
                     )
                     reply_parts.append(
-                        "Nothing has been sent automatically. Preview the pack on the right, download it locally, or click **Receive by email**."
-                        if is_en
-                        else "Rien n'est envoyé automatiquement. Vous pouvez voir le pack à droite, le télécharger sur place ou cliquer sur **Recevoir par e-mail**."
+                        _format_campaign_reply(deliverables, tenant_name, is_en, from_cache=False)
                     )
                 else:
                     steps.append(
@@ -851,7 +950,7 @@ def handle_chat_message(
             else "Je n'ai pas pu terminer cette analyse à l'instant. Reformule ta question ou réessaie dans quelques secondes."
         ]
 
-    final_content = "\n\n".join(p for p in reply_parts if p).strip()
+    final_content = _normalize_markdown_reply("\n\n".join(p for p in reply_parts if p))
     assistant_msg_id = f"msg_{uuid.uuid4().hex[:12]}"
     reply_iso = _utc_now_iso()
     final_last_campaign_id = campaign_id or thread_last_campaign_id
